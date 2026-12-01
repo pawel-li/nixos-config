@@ -27,8 +27,10 @@ let
     "mcp"
     "media"
   ];
+  # The mailbox on the laptop that Nibomo's sign-in codes go to, also HTTPS.
+  nibomoMailHost = "mail.${nibomoDomain}";
   # Every name the laptop announces on the Wi-Fi besides laptop.local.
-  localNames = webAppHosts ++ nibomoHosts;
+  localNames = webAppHosts ++ nibomoHosts ++ [ nibomoMailHost ];
   # rmapi for rmfakecloud (further down) instead of reMarkable's cloud. It
   # keeps its sign-in in a file of its own, so `rmapi` stays signed in to
   # reMarkable's cloud.
@@ -183,8 +185,8 @@ in
     # docker0 is Docker's network: Coder's workspaces reach Coder (through
     # nginx on 80, or directly on 3000 for ones built before it moved to
     # coder.laptop.local) and its DNS server (53) through it. br-nibomo is
-    # the network Nibomo's containers reach the internet on; its sign-in
-    # service looks up Gmail's mail server through that same DNS server.
+    # the network Nibomo's containers reach the internet on; they look up
+    # names on the internet through that same DNS server.
     ''
       iptables -w -A nixos-fw -i wl+ -p tcp -m multiport --dports ${portList wifiTcpPorts} -j nixos-fw-accept
       iptables -w -A nixos-fw -i wl+ -p udp -m multiport --dports ${portList wifiUdpPorts} -j nixos-fw-accept
@@ -343,6 +345,18 @@ in
         '';
       };
     })
+    // {
+      # The mailbox Nibomo's sign-in codes go to (Mailpit, below).
+      ${nibomoMailHost} = {
+        forceSSL = true;
+        sslCertificate = "/var/lib/laptop-ca/server.crt";
+        sslCertificateKey = "/var/lib/laptop-ca/server.key";
+        locations."/" = {
+          proxyPass = "http://127.0.0.1:8025";
+          proxyWebsockets = true; # new mail shows up without a reload
+        };
+      };
+    }
     // lib.mapAttrs' (
       name: port:
       lib.nameValuePair "${name}.laptop.local" {
@@ -869,7 +883,7 @@ in
           -addext "nameConstraints=critical,permitted;DNS:laptop.local,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:::/::"
         chmod 644 ca.crt
       fi
-      names=${lib.escapeShellArg (lib.concatMapStringsSep "," (name: "DNS:${name}") nibomoHosts)}
+      names=${lib.escapeShellArg (lib.concatMapStringsSep "," (name: "DNS:${name}") (nibomoHosts ++ [ nibomoMailHost ]))}
       if [ ! -s server.key ] || [ "$(cat server.names 2>/dev/null)" != "$names" ] ||
         ! openssl x509 -in server.crt -noout -checkend $((60 * 24 * 3600)) >/dev/null 2>&1; then
         openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
@@ -897,21 +911,22 @@ in
 
   # Nibomo: flashcards that come back just before you'd forget them, at
   # https://app.nibomo.laptop.local. Each device needs the laptop's
-  # certificate authority (above) installed first. You sign in with a code
-  # sent to your email address through Gmail: Nibomo starts once Gmail's
-  # details are in /var/lib/nibomo/env, which the laptop creates for them
-  # (see the README). The iPhone app syncs with it too, under Settings →
-  # Server, https://nibomo.laptop.local.
+  # certificate authority (above) installed first. You sign in with any
+  # address ending in @laptop.local and a code that lands in the laptop's own
+  # mailbox, https://mail.nibomo.laptop.local: no mail leaves the laptop, so
+  # Nibomo needs no email account. The iPhone app syncs with it too, under
+  # Settings → Server, https://nibomo.laptop.local.
   #
   # It runs Nibomo's own Docker Compose setup: PostgreSQL, a store for images
   # (RustFS), the sign-in service, the API and a gateway (Caddy) that serves
-  # the web app and passes the rest on. The laptop builds their images from
-  # the release below the first time, which takes several minutes. Its own
-  # changes to the setup are in the second compose file below, so Nibomo's
-  # files stay as they are and its docs (docs/self-hosting in its repo)
-  # apply, with the project name nibomo-selfhost. nginx reaches the gateway
-  # at 127.0.0.1:8443; nothing else of Nibomo answers outside Docker. Its data
-  # is in Docker's volumes nibomo-selfhost_pgdata and
+  # the web app and passes the rest on, plus Mailpit for the sign-in codes.
+  # The laptop builds Nibomo's images from the release below the first time,
+  # which takes several minutes. Its own changes to the setup are in the
+  # second compose file below, so Nibomo's files stay as they are and its
+  # docs (docs/self-hosting in its repo) apply, with the project name
+  # nibomo-selfhost. nginx reaches the gateway at 127.0.0.1:8443 and Mailpit
+  # at 127.0.0.1:8025; nothing else of Nibomo answers outside Docker. Its
+  # data is in Docker's volumes nibomo-selfhost_pgdata and
   # nibomo-selfhost_objectdata, its secrets in /var/lib/nibomo/secrets.
   # `journalctl -u nibomo` shows what it's doing.
   #
@@ -950,14 +965,23 @@ in
       ];
       secrets = longSecrets ++ shortSecrets ++ signingKeys ++ [ "local_auth_public_key" ];
       # The laptop's changes to Nibomo's compose.yml: the gateway answers
-      # only nginx, the network that reaches the internet gets a fixed name
-      # for the firewall rules at the top, and the secrets live in
-      # /var/lib/nibomo.
+      # only nginx, Mailpit catches the sign-in codes (it keeps the last 100
+      # messages, until it restarts), the network that reaches the internet
+      # gets a fixed name for the firewall rules at the top, and the secrets
+      # live in /var/lib/nibomo.
       laptopCompose = pkgs.writeText "nibomo-laptop.yml" (
         ''
           services:
             gateway:
               ports: !override ["127.0.0.1:8443:443"]
+            mailpit:
+              image: axllent/mailpit:v1.34.1
+              restart: unless-stopped
+              environment:
+                MP_MAX_MESSAGES: 100
+                MP_DISABLE_VERSION_CHECK: "true"
+              ports: ["127.0.0.1:8025:8025"]
+              networks: [edge]
           networks:
             edge:
               driver_opts:
@@ -966,6 +990,14 @@ in
         ''
         + lib.concatMapStrings (name: "  ${name}:\n    file: /var/lib/nibomo/secrets/${name}\n") secrets
       );
+      # Sends the sign-in codes to Mailpit, which offers no TLS (the mail never
+      # leaves Docker), and lets any address under laptop.local sign up.
+      # /var/lib/nibomo/env comes after it, so a setting there wins.
+      laptopEnv = pkgs.writeText "nibomo-laptop.env" ''
+        SMTP_URL='smtp://mailpit:1025?requireTLS=false'
+        SMTP_FROM=nibomo@${nibomoDomain}
+        LOCAL_AUTH_ALLOWED_EMAIL_DOMAINS=laptop.local
+      '';
     in
     {
       description = "Nibomo flashcards";
@@ -1003,44 +1035,28 @@ in
         for name in ${toString signingKeys}; do secret "$name" openssl genrsa 2048; done
         secret local_auth_public_key openssl pkey -in secrets/local_auth_signing_key -pubout
 
-        [ -e env ] || cat > env <<'EOF'
+        # Your own settings. Written anew as long as it sets nothing, so the
+        # first version of it (all blanks, waiting for Gmail) gets replaced.
+        grep -qE '^[A-Z_]+=.' env 2>/dev/null || cat > env <<'EOF'
         # Nibomo's settings. Edit them with `sudoedit /var/lib/nibomo/env`, then
         # run `sudo systemctl restart nibomo`. Put a value in single quotes if it
         # has a $ in it.
         #
-        # Sign-in codes go out through Gmail, with an app password from
-        # https://myaccount.google.com/apppasswords (it needs 2-Step Verification
-        # on your Google account). Fill in your Gmail address in all three
-        # settings, with @ written as %40 in SMTP_URL, and the app password
-        # without its spaces. For example:
-        #   SMTP_URL='smtps://jan.kowalski%40gmail.com:abcdefghijklmnop@smtp.gmail.com:465'
-        #   SMTP_FROM=jan.kowalski@gmail.com
-        #   LOCAL_AUTH_ALLOWED_EMAILS=jan.kowalski@gmail.com
-        # Only the addresses in LOCAL_AUTH_ALLOWED_EMAILS (comma-separated) can
-        # create an account.
-        SMTP_URL=
-        SMTP_FROM=
-        LOCAL_AUTH_ALLOWED_EMAILS=
+        # Sign-in codes go to the laptop's own mailbox,
+        # https://${nibomoMailHost}, and any address ending in
+        # @laptop.local can sign up. To email them to real addresses instead,
+        # set SMTP_URL, SMTP_FROM and LOCAL_AUTH_ALLOWED_EMAILS here, as
+        # docs/self-hosting/sign-in.md in Nibomo's repo describes.
 
         # Optional: an OpenAI API key turns on Nibomo's AI chat for every account.
         OPENAI_API_KEY=
         EOF
 
-        setting() {
-          sed -n "s/^$1=//p" env | tail -n 1 | sed -e "s/^'\(.*\)'$/\1/" -e 's/^"\(.*\)"$/\1/'
-        }
-        if [ -z "$(setting SMTP_URL)" ] || [ -z "$(setting SMTP_FROM)" ] ||
-          [ -z "$(setting LOCAL_AUTH_ALLOWED_EMAILS)$(setting LOCAL_AUTH_ALLOWED_EMAIL_DOMAINS)" ]; then
-          echo "Nibomo waits for Gmail's details. Fill in SMTP_URL, SMTP_FROM and" \
-            "LOCAL_AUTH_ALLOWED_EMAILS with 'sudoedit /var/lib/nibomo/env'," \
-            "then run 'sudo systemctl restart nibomo'."
-          exit 0
-        fi
-
         # Stays running and shows Nibomo's logs here; stopping this service
         # stops Nibomo.
         exec docker compose --project-name nibomo-selfhost \
-          --env-file ${src}/infra/selfhost/env.example --env-file /var/lib/nibomo/env \
+          --env-file ${src}/infra/selfhost/env.example --env-file ${laptopEnv} \
+          --env-file /var/lib/nibomo/env \
           -f ${src}/infra/selfhost/compose.yml -f ${laptopCompose} \
           up --build --remove-orphans
       '';

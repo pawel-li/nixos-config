@@ -79,7 +79,7 @@ Resume and Nibomo.
 | Open WebUI | <http://openwebui.laptop.local> (or `laptop.local:8081`) | chat with AI models, on the laptop or online | the page asks you to create the admin account; see [Open WebUI](#open-webui) |
 | Home Assistant | <http://homeassistant.laptop.local> (or `laptop.local:8123`) | smart home: lights, sensors, the vacuum, automations | the page walks you through creating your account and your home's location; see [Home Assistant](#home-assistant) |
 | rmfakecloud | <http://rmfakecloud.laptop.local> (or `laptop.local:3004`) | the reMarkable tablet's cloud, on the laptop: syncs and backs up the tablet, takes new files | the first sign-in creates the admin account with the username and password you type; then set up the tablet, see [rmfakecloud](#rmfakecloud) |
-| Nibomo | <https://app.nibomo.laptop.local> (only this one, HTTPS) | flashcards that come back just before you'd forget them, in the browser and the iPhone app | trust the laptop's certificate on the device and put your Gmail details on the laptop; see [Nibomo](#nibomo) |
+| Nibomo | <https://app.nibomo.laptop.local> (only this one, HTTPS) | flashcards that come back just before you'd forget them, in the browser and the iPhone app | trust the laptop's certificate on the device, then sign in with any address ending in `@laptop.local`; see [Nibomo](#nibomo) |
 
 Do the first-time steps right away: until Immich, Jellyfin, Navidrome, JobOps,
 Coder, Open WebUI, Home Assistant and rmfakecloud have an admin account,
@@ -339,8 +339,9 @@ Nibomo is a flashcard app: it shows each card again just before you'd forget
 it. It runs in Docker from Nibomo's own self-hosting setup, which the laptop
 builds from a fixed release (`configuration.nix` says how to move it to a
 newer one; the weekly updates don't). Nibomo works only over HTTPS, so its
-names (`app`, `api`, `auth`, `mcp` and `media` under `nibomo.laptop.local`)
-answer with a certificate from the laptop's own certificate authority.
+names (`app`, `api`, `auth`, `mcp` and `media` under `nibomo.laptop.local`,
+and `mail` for its sign-in codes) answer with a certificate from the
+laptop's own certificate authority.
 Devices that find only `laptop.local` (most Android phones, Windows) can't
 use it.
 
@@ -363,17 +364,16 @@ use it.
      Settings → Security → Encryption & credentials → Install a certificate →
      CA certificate. The browser accepts it; the Nibomo Android app doesn't,
      so it can't sync here.
-2. **Gmail for the sign-in codes.** Nibomo signs you in with a code it emails
-   you. Create an app password at <https://myaccount.google.com/apppasswords>
-   (Google asks you to turn on 2-Step Verification first). On the laptop run
-   `sudoedit /var/lib/nibomo/env`, fill in your Gmail address and the app
-   password as the file shows, then run `sudo systemctl restart nibomo`.
-   Only the addresses in `LOCAL_AUTH_ALLOWED_EMAILS` can create an account.
-3. **First start.** The laptop builds Nibomo's images first, which takes
-   several minutes; `journalctl -fu nibomo` shows how far it got. Once Glance
-   shows Nibomo up, open <https://app.nibomo.laptop.local> and sign in with
-   your Gmail address.
-4. **iPhone app:** install Nibomo from the App Store. In its settings, open
+2. **Sign in.** Nibomo starts by itself. The first time, the laptop builds
+   its images, which takes several minutes (`journalctl -fu nibomo` shows how
+   far it got). Once Glance shows Nibomo up, open
+   <https://app.nibomo.laptop.local> and sign in with any address ending in
+   `@laptop.local`, such as `me@laptop.local`. Nibomo emails a code to it,
+   and the mail never leaves the laptop: it lands in the mailbox at
+   <https://mail.nibomo.laptop.local>, where the code is in the subject.
+   Use the same address on every device, so they share the same cards.
+   Anyone on the home Wi-Fi can open that mailbox, and so sign in too.
+3. **iPhone app:** install Nibomo from the App Store. In its settings, open
    Server, enter `https://nibomo.laptop.local` as the custom server, then
    sign in. It reaches the laptop only on the home Wi-Fi.
 
@@ -381,6 +381,11 @@ use it.
   under Library → Import → Import from Nibomo
   (<https://app.nibomo.laptop.local/library/import/nibomo>). A deck is a
   filter by tags: Library → Decks → New deck, with the tag the cards share.
+- **Codes by real email** instead: set `SMTP_URL`, `SMTP_FROM` and
+  `LOCAL_AUTH_ALLOWED_EMAILS` in `/var/lib/nibomo/env` (`sudoedit`), as
+  Nibomo's
+  [sign-in docs](https://github.com/kirill-markin/flashcards-open-source-app/blob/main/docs/self-hosting/sign-in.md)
+  describe, and restart it with `sudo systemctl restart nibomo`.
 - **AI chat** is off. To turn it on for every account, add
   `OPENAI_API_KEY=…` to `/var/lib/nibomo/env` and restart it.
 - **Data:** cards are in Docker's volume `nibomo-selfhost_pgdata`, images in
