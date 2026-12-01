@@ -29,6 +29,32 @@ let
   ];
   # The mailbox on the laptop that Nibomo's sign-in codes go to, also HTTPS.
   nibomoMailHost = "mail.${nibomoDomain}";
+  # An nginx location that passes requests on to Nibomo's gateway (further
+  # down) as requests for one of its names.
+  nibomoGateway = name: {
+    proxyPass = "https://127.0.0.1:8443";
+    proxyWebsockets = true;
+    # Sends the gateway's name in place of the one the browser used; the
+    # gateway sets the X-Forwarded headers itself.
+    recommendedProxySettings = false;
+    extraConfig = ''
+      proxy_set_header Host ${name};
+      proxy_request_buffering off;
+      # Chat answers stream in as they're written.
+      proxy_buffering off;
+      # The gateway picks the service by the name, and checks the name in
+      # the connection matches the one in the request.
+      proxy_ssl_server_name on;
+      proxy_ssl_name ${name};
+      # The gateway offers browsers HTTP/3 (QUIC, over UDP 443), which nginx
+      # doesn't speak and the firewall doesn't let in. Safari takes the offer
+      # and its calls to the API then fail ("Load failed", "The API is
+      # unavailable"). nginx drops the offer and tells browsers to forget one
+      # they kept.
+      proxy_hide_header Alt-Svc;
+      add_header Alt-Svc clear always;
+    '';
+  };
   # Every name the laptop announces on the Wi-Fi besides laptop.local.
   localNames = webAppHosts ++ nibomoHosts ++ [ nibomoMailHost ];
   # rmapi for rmfakecloud (further down) instead of reMarkable's cloud. It
@@ -331,30 +357,29 @@ in
     }
     # http:// on these names redirects to https://. nginx passes them on to
     # Nibomo's own gateway, which sorts them out between its services.
-    // lib.genAttrs nibomoHosts (_: {
+    //
+    lib.genAttrs nibomoHosts (name: {
       forceSSL = true;
       sslCertificate = "/var/lib/laptop-ca/server.crt";
       sslCertificateKey = "/var/lib/laptop-ca/server.key";
-      locations."/" = {
-        proxyPass = "https://127.0.0.1:8443";
-        proxyWebsockets = true;
-        extraConfig = ''
-          proxy_request_buffering off;
-          # Chat answers stream in as they're written.
-          proxy_buffering off;
-          # The gateway picks the service by the name, and checks the name
-          # in the connection matches the one in the request.
-          proxy_ssl_server_name on;
-          proxy_ssl_name $host;
-          # The gateway offers browsers HTTP/3 (QUIC, over UDP 443), which
-          # nginx doesn't speak and the firewall doesn't let in. Safari takes
-          # the offer and its calls to the API then fail ("Load failed", "The
-          # API is unavailable"). nginx drops the offer and tells browsers to
-          # forget one they kept.
-          proxy_hide_header Alt-Svc;
-          add_header Alt-Svc clear always;
-        '';
-      };
+      locations = {
+        "/" = nibomoGateway name;
+      }
+      # The web app reaches the API and the sign-in service at its own
+      # address (see the Nibomo service below), so on app.nibomo.laptop.local
+      # these paths go to them. Safari counts every .local name as a site of
+      # its own: it refuses the app's calls to api. and auth. as cross-site
+      # and keeps cookies from them. The iPhone app still uses api. and auth.
+      // lib.optionalAttrs (name == "app.${nibomoDomain}") (
+        { "/v1/" = nibomoGateway "api.${nibomoDomain}"; }
+        // lib.genAttrs [
+          "/api/"
+          "= /login"
+          "= /logout"
+          "= /logout-local"
+          "= /browser-hints"
+        ] (_: nibomoGateway "auth.${nibomoDomain}")
+      );
     })
     // {
       # The mailbox Nibomo's sign-in codes go to (Mailpit, below).
@@ -932,9 +957,10 @@ in
   # (RustFS), the sign-in service, the API and a gateway (Caddy) that serves
   # the web app and passes the rest on, plus Mailpit for the sign-in codes.
   # The laptop builds Nibomo's images from the release below the first time,
-  # which takes several minutes. Its own changes to the setup are in the
-  # second compose file below, so Nibomo's files stay as they are and its
-  # docs (docs/self-hosting in its repo) apply, with the project name
+  # which takes several minutes. Besides the one line its web app's build
+  # gets (below), the laptop's changes to the setup are in the second compose
+  # file below, so the rest of Nibomo's files stay as they are and its docs
+  # (docs/self-hosting in its repo) apply, with the project name
   # nibomo-selfhost. nginx reaches the gateway at 127.0.0.1:8443 and Mailpit
   # at 127.0.0.1:8025; nothing else of Nibomo answers outside Docker. Its
   # data is in Docker's volumes nibomo-selfhost_pgdata and
@@ -947,11 +973,24 @@ in
   # https://github.com/kirill-markin/flashcards-open-source-app/releases
   systemd.services.nibomo =
     let
-      src = pkgs.fetchFromGitHub {
-        owner = "kirill-markin";
-        repo = "flashcards-open-source-app";
-        tag = "v1.45.0";
-        hash = "sha256-GVcHxPnSl41sdSADtZ2mLhF6BUchIw0hogRYVcXb+RA=";
+      # Nibomo's release with one change: its web app calls the API and the
+      # sign-in service at its own address, https://app.nibomo.laptop.local,
+      # instead of at api. and auth., and nginx (above) passes those calls
+      # on. Safari counts each .local name as a separate site, so it refuses
+      # calls from app. to api. as cross-site and blocks their cookies.
+      src = pkgs.applyPatches {
+        name = "nibomo-source";
+        src = pkgs.fetchFromGitHub {
+          owner = "kirill-markin";
+          repo = "flashcards-open-source-app";
+          tag = "v1.45.0";
+          hash = "sha256-GVcHxPnSl41sdSADtZ2mLhF6BUchIw0hogRYVcXb+RA=";
+        };
+        postPatch = ''
+          substituteInPlace infra/selfhost/Dockerfile.gateway --replace-fail \
+            "RUN npm run build" \
+            "RUN VITE_API_BASE_URL=https://app.${nibomoDomain}/v1 VITE_AUTH_BASE_URL=https://app.${nibomoDomain} npm run build"
+        '';
       };
       # The secrets Nibomo's compose.yml reads from files, made the first
       # time as Nibomo's own setup.sh makes them.
