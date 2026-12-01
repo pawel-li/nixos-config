@@ -17,6 +17,18 @@ let
     rmfakecloud = 3004; # Immich's machine learning has 3003
   };
   webAppHosts = map (name: "${name}.laptop.local") (lib.attrNames webApps);
+  # Nibomo (further down) answers at five names of its own, over HTTPS only:
+  # https://app.nibomo.laptop.local is the one to open.
+  nibomoDomain = "nibomo.laptop.local";
+  nibomoHosts = map (name: "${name}.${nibomoDomain}") [
+    "app"
+    "api"
+    "auth"
+    "mcp"
+    "media"
+  ];
+  # Every name the laptop announces on the Wi-Fi besides laptop.local.
+  localNames = webAppHosts ++ nibomoHosts;
   # rmapi for rmfakecloud (further down) instead of reMarkable's cloud. It
   # keeps its sign-in in a file of its own, so `rmapi` stays signed in to
   # reMarkable's cloud.
@@ -130,7 +142,8 @@ in
   networking.firewall.extraCommands =
     let
       wifiTcpPorts = [
-        80 # Glance, through nginx
+        80 # Glance, and every <name>.laptop.local, through nginx
+        443 # Nibomo, through nginx (HTTPS)
         8080 # Glance
         2283 # Immich
         8096 # Jellyfin
@@ -153,12 +166,16 @@ in
     # its port on every network instead, so the services here leave it off.
     # docker0 is Docker's network: Coder's workspaces reach Coder (through
     # nginx on 80, or directly on 3000 for ones built before it moved to
-    # coder.laptop.local) and its DNS server (53) through it.
+    # coder.laptop.local) and its DNS server (53) through it. br-nibomo is
+    # the network Nibomo's containers reach the internet on; its sign-in
+    # service looks up Gmail's mail server through that same DNS server.
     ''
       iptables -w -A nixos-fw -i wl+ -p tcp -m multiport --dports ${portList wifiTcpPorts} -j nixos-fw-accept
       iptables -w -A nixos-fw -i wl+ -p udp -m multiport --dports ${portList wifiUdpPorts} -j nixos-fw-accept
       iptables -w -A nixos-fw -i docker0 -p tcp -m multiport --dports 53,80,3000 -j nixos-fw-accept
       iptables -w -A nixos-fw -i docker0 -p udp --dport 53 -j nixos-fw-accept
+      iptables -w -A nixos-fw -i br-nibomo -p tcp --dport 53 -j nixos-fw-accept
+      iptables -w -A nixos-fw -i br-nibomo -p udp --dport 53 -j nixos-fw-accept
     '';
 
   # Glance: the start page, at http://laptop.local (nginx below passes port 80
@@ -248,6 +265,15 @@ in
                       check-url = "http://127.0.0.1:3004/health";
                       icon = "di:remarkable.png";
                     }
+                    {
+                      title = "Nibomo";
+                      url = "https://app.${nibomoDomain}";
+                      check-url = "https://api.${nibomoDomain}/v1/health";
+                      # The laptop's own certificate authority (below)
+                      # isn't one Glance knows.
+                      allow-insecure = true;
+                      icon = "mdi:cards-outline";
+                    }
                   ];
                 }
               ];
@@ -260,7 +286,8 @@ in
 
   # Makes http://laptop.local/ show Glance, and http://<name>.laptop.local each
   # service in webApps at the top. Glance also answers when the laptop is
-  # opened by its IP address or any other name.
+  # opened by its IP address or any other name. Nibomo's names answer over
+  # HTTPS, with the certificate from the laptop's certificate authority below.
   services.nginx = {
     enable = true;
     recommendedProxySettings = true;
@@ -273,8 +300,33 @@ in
         default = true;
         locations."/".proxyPass =
           "http://127.0.0.1:${toString config.services.glance.settings.server.port}";
+        # The laptop's certificate authority, for devices to install.
+        locations."= /laptop-ca.crt" = {
+          alias = "/var/lib/laptop-ca/ca.crt";
+          extraConfig = "default_type application/x-x509-ca-cert;";
+        };
       };
     }
+    # http:// on these names redirects to https://. nginx passes them on to
+    # Nibomo's own gateway, which sorts them out between its services.
+    // lib.genAttrs nibomoHosts (_: {
+      forceSSL = true;
+      sslCertificate = "/var/lib/laptop-ca/server.crt";
+      sslCertificateKey = "/var/lib/laptop-ca/server.key";
+      locations."/" = {
+        proxyPass = "https://127.0.0.1:8443";
+        proxyWebsockets = true;
+        extraConfig = ''
+          proxy_request_buffering off;
+          # Chat answers stream in as they're written.
+          proxy_buffering off;
+          # The gateway picks the service by the name, and checks the name
+          # in the connection matches the one in the request.
+          proxy_ssl_server_name on;
+          proxy_ssl_name $host;
+        '';
+      };
+    })
     // lib.mapAttrs' (
       name: port:
       lib.nameValuePair "${name}.laptop.local" {
@@ -288,10 +340,10 @@ in
     ) webApps;
   };
 
-  # Announces the names in webApps on the Wi-Fi next to laptop.local, at the
-  # laptop's current Wi-Fi address: avahi announces only the laptop's own
-  # name by itself. Checks the address every 30 seconds and announces again
-  # when it changes or a name dropped out.
+  # Announces the names in webApps and Nibomo's on the Wi-Fi next to
+  # laptop.local, at the laptop's current Wi-Fi address: avahi announces only
+  # the laptop's own name by itself. Checks the address every 30 seconds and
+  # announces again when it changes or a name dropped out.
   services.avahi.publish.userServices = true; # lets this service announce them
   systemd.services.mdns-names = {
     description = "Announce the services' .local names on the Wi-Fi";
@@ -322,7 +374,7 @@ in
           pids=()
           published=""
           if [ -n "$address" ]; then
-            for name in ${lib.concatStringsSep " " webAppHosts}; do
+            for name in ${lib.concatStringsSep " " localNames}; do
               avahi-publish --address --no-reverse "$name" "$address" &
               pids+=($!)
             done
@@ -336,7 +388,7 @@ in
   # Programs that look names up without avahi (Coder, and the Docker
   # containers on the laptop's network, which get a copy of /etc/hosts) find
   # the laptop's names here.
-  networking.hosts."127.0.0.2" = lib.mkAfter ([ "laptop.local" ] ++ webAppHosts);
+  networking.hosts."127.0.0.2" = lib.mkAfter ([ "laptop.local" ] ++ localNames);
 
   # Immich: photos and videos, http://immich.laptop.local. The first visit asks
   # you to create the admin account; then install the Immich app on your phone
@@ -587,6 +639,8 @@ in
   # small DNS server, which answers laptop.local with the laptop's address on
   # Docker's network and passes every other name on to the laptop's own DNS
   # servers. The firewall rules at the top let workspaces reach it and Coder.
+  # Nibomo's containers (further down) ask it too, from their own network,
+  # br-nibomo.
   virtualisation.docker.daemon.settings = {
     bip = "172.17.0.1/16"; # Docker's usual network, pinned for the line below
     dns = [ "172.17.0.1" ];
@@ -595,8 +649,11 @@ in
     enable = true;
     resolveLocalQueries = false; # the laptop itself keeps its DNS as it is
     settings = {
-      interface = "docker0";
-      bind-dynamic = true; # docker0 comes up after dnsmasq starts
+      interface = [
+        "docker0"
+        "br-nibomo"
+      ];
+      bind-dynamic = true; # docker0 and br-nibomo come up after dnsmasq starts
       no-hosts = true; # /etc/hosts says 127.0.0.2, which is right only for the laptop
       address = "/laptop.local/172.17.0.1";
     };
@@ -765,6 +822,213 @@ in
           group = "hass";
         };
       });
+
+  # The laptop's own certificate authority, for HTTPS on the home Wi-Fi.
+  # Nibomo works only over HTTPS, and no public authority signs certificates
+  # for .local names, so the laptop creates its own authority the first time
+  # and signs nginx's certificate with it. It can sign only names under
+  # laptop.local, so a device that trusts it trusts nothing else because of
+  # it. Each device installs it once, from http://laptop.local/laptop-ca.crt
+  # (see the README); its key stays in /var/lib/laptop-ca. Once a week it
+  # checks nginx's certificate and signs a new one two months before it runs
+  # out. Apple devices take one that lasts at most 825 days, so it lasts 800.
+  systemd.services.laptop-ca = {
+    description = "Sign the laptop's HTTPS certificate with its own authority";
+    wantedBy = [ "multi-user.target" ];
+    startAt = "weekly";
+    path = [ pkgs.openssl ];
+    serviceConfig = {
+      Type = "oneshot";
+      StateDirectory = "laptop-ca";
+      StateDirectoryMode = "0755"; # nginx reads its certificate here
+    };
+    script = ''
+      cd /var/lib/laptop-ca
+      umask 077
+      if [ ! -s ca.key ] || [ ! -s ca.crt ]; then
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+          -keyout ca.key -out ca.crt -days 3650 -subj "/CN=laptop.local certificate authority" \
+          -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+          -addext "keyUsage=critical,keyCertSign,cRLSign" \
+          -addext "nameConstraints=critical,permitted;DNS:laptop.local,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:::/::"
+        chmod 644 ca.crt
+      fi
+      names=${lib.escapeShellArg (lib.concatMapStringsSep "," (name: "DNS:${name}") nibomoHosts)}
+      if [ ! -s server.key ] || [ "$(cat server.names 2>/dev/null)" != "$names" ] ||
+        ! openssl x509 -in server.crt -noout -checkend $((60 * 24 * 3600)) >/dev/null 2>&1; then
+        openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+          -keyout server.key.new -out server.csr -subj "/CN=laptop.local"
+        printf '%s\n' "subjectAltName=$names" "basicConstraints=critical,CA:FALSE" \
+          "keyUsage=critical,digitalSignature" "extendedKeyUsage=serverAuth" > server.ext
+        openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -days 800 \
+          -set_serial "0x$(openssl rand -hex 16)" -extfile server.ext -out server.crt.new
+        chgrp ${config.services.nginx.group} server.key.new
+        chmod 640 server.key.new
+        chmod 644 server.crt.new
+        mv server.key.new server.key
+        mv server.crt.new server.crt
+        echo "$names" > server.names
+        rm server.csr server.ext
+        systemctl --no-block try-reload-or-restart nginx.service
+      fi
+    '';
+  };
+  # nginx can't start without its certificate.
+  systemd.services.nginx = {
+    wants = [ "laptop-ca.service" ];
+    after = [ "laptop-ca.service" ];
+  };
+
+  # Nibomo: flashcards that come back just before you'd forget them, at
+  # https://app.nibomo.laptop.local. Each device needs the laptop's
+  # certificate authority (above) installed first. You sign in with a code
+  # sent to your email address through Gmail: Nibomo starts once Gmail's
+  # details are in /var/lib/nibomo/env, which the laptop creates for them
+  # (see the README). The iPhone app syncs with it too, under Settings →
+  # Server, https://nibomo.laptop.local.
+  #
+  # It runs Nibomo's own Docker Compose setup: PostgreSQL, a store for images
+  # (RustFS), the sign-in service, the API and a gateway (Caddy) that serves
+  # the web app and passes the rest on. The laptop builds their images from
+  # the release below the first time, which takes several minutes. Its own
+  # changes to the setup are in the second compose file below, so Nibomo's
+  # files stay as they are and its docs (docs/self-hosting in its repo)
+  # apply, with the project name nibomo-selfhost. nginx reaches the gateway
+  # at 127.0.0.1:8443; nothing else of Nibomo answers outside Docker. Its data
+  # is in Docker's volumes nibomo-selfhost_pgdata and
+  # nibomo-selfhost_objectdata, its secrets in /var/lib/nibomo/secrets.
+  # `journalctl -u nibomo` shows what it's doing.
+  #
+  # To update, read the newer release's docs/self-hosting first in case the
+  # setup changed, then change the tag below and set its hash to "": the
+  # failed build prints the right one.
+  # https://github.com/kirill-markin/flashcards-open-source-app/releases
+  systemd.services.nibomo =
+    let
+      src = pkgs.fetchFromGitHub {
+        owner = "kirill-markin";
+        repo = "flashcards-open-source-app";
+        tag = "v1.45.0";
+        hash = "sha256-GVcHxPnSl41sdSADtZ2mLhF6BUchIw0hogRYVcXb+RA=";
+      };
+      # The secrets Nibomo's compose.yml reads from files, made the first
+      # time as Nibomo's own setup.sh makes them.
+      longSecrets = [
+        "db_owner_password"
+        "db_backend_password"
+        "db_auth_password"
+        "db_reporting_password"
+        "session_encryption_key"
+        "backend_csrf_secret"
+        "chat_live_auth_secret"
+        "objectstore_root_secret_key"
+        "objectstore_app_secret_key"
+      ];
+      shortSecrets = [
+        "objectstore_root_access_key"
+        "objectstore_app_access_key"
+      ];
+      signingKeys = [
+        "oidc_signing_key"
+        "local_auth_signing_key"
+      ];
+      secrets = longSecrets ++ shortSecrets ++ signingKeys ++ [ "local_auth_public_key" ];
+      # The laptop's changes to Nibomo's compose.yml: the gateway answers
+      # only nginx, the network that reaches the internet gets a fixed name
+      # for the firewall rules at the top, and the secrets live in
+      # /var/lib/nibomo.
+      laptopCompose = pkgs.writeText "nibomo-laptop.yml" (
+        ''
+          services:
+            gateway:
+              ports: !override ["127.0.0.1:8443:443"]
+          networks:
+            edge:
+              driver_opts:
+                com.docker.network.bridge.name: br-nibomo
+          secrets:
+        ''
+        + lib.concatMapStrings (name: "  ${name}:\n    file: /var/lib/nibomo/secrets/${name}\n") secrets
+      );
+    in
+    {
+      description = "Nibomo flashcards";
+      wantedBy = [ "multi-user.target" ];
+      requires = [ "docker.service" ];
+      wants = [ "network-online.target" ];
+      after = [
+        "docker.service"
+        "network-online.target"
+      ];
+      path = [
+        config.virtualisation.docker.package
+        pkgs.openssl
+      ];
+      environment.NIBOMO_BASE_DOMAIN = nibomoDomain;
+      serviceConfig = {
+        StateDirectory = "nibomo";
+        StateDirectoryMode = "0700";
+        Restart = "on-failure";
+        RestartSec = 60;
+        TimeoutStopSec = 180; # PostgreSQL gets up to a minute to stop
+      };
+      script = ''
+        cd /var/lib/nibomo
+        umask 077
+        mkdir -p secrets
+        secret() {
+          if [ ! -s "secrets/$1" ]; then
+            "''${@:2}" > "secrets/$1.new"
+            mv "secrets/$1.new" "secrets/$1"
+          fi
+        }
+        for name in ${toString longSecrets}; do secret "$name" openssl rand -hex 32; done
+        for name in ${toString shortSecrets}; do secret "$name" openssl rand -hex 12; done
+        for name in ${toString signingKeys}; do secret "$name" openssl genrsa 2048; done
+        secret local_auth_public_key openssl pkey -in secrets/local_auth_signing_key -pubout
+
+        [ -e env ] || cat > env <<'EOF'
+        # Nibomo's settings. Edit them with `sudoedit /var/lib/nibomo/env`, then
+        # run `sudo systemctl restart nibomo`. Put a value in single quotes if it
+        # has a $ in it.
+        #
+        # Sign-in codes go out through Gmail, with an app password from
+        # https://myaccount.google.com/apppasswords (it needs 2-Step Verification
+        # on your Google account). Fill in your Gmail address in all three
+        # settings, with @ written as %40 in SMTP_URL, and the app password
+        # without its spaces. For example:
+        #   SMTP_URL='smtps://jan.kowalski%40gmail.com:abcdefghijklmnop@smtp.gmail.com:465'
+        #   SMTP_FROM=jan.kowalski@gmail.com
+        #   LOCAL_AUTH_ALLOWED_EMAILS=jan.kowalski@gmail.com
+        # Only the addresses in LOCAL_AUTH_ALLOWED_EMAILS (comma-separated) can
+        # create an account.
+        SMTP_URL=
+        SMTP_FROM=
+        LOCAL_AUTH_ALLOWED_EMAILS=
+
+        # Optional: an OpenAI API key turns on Nibomo's AI chat for every account.
+        OPENAI_API_KEY=
+        EOF
+
+        setting() {
+          sed -n "s/^$1=//p" env | tail -n 1 | sed -e "s/^'\(.*\)'$/\1/" -e 's/^"\(.*\)"$/\1/'
+        }
+        if [ -z "$(setting SMTP_URL)" ] || [ -z "$(setting SMTP_FROM)" ] ||
+          [ -z "$(setting LOCAL_AUTH_ALLOWED_EMAILS)$(setting LOCAL_AUTH_ALLOWED_EMAIL_DOMAINS)" ]; then
+          echo "Nibomo waits for Gmail's details. Fill in SMTP_URL, SMTP_FROM and" \
+            "LOCAL_AUTH_ALLOWED_EMAILS with 'sudoedit /var/lib/nibomo/env'," \
+            "then run 'sudo systemctl restart nibomo'."
+          exit 0
+        fi
+
+        # Stays running and shows Nibomo's logs here; stopping this service
+        # stops Nibomo.
+        exec docker compose --project-name nibomo-selfhost \
+          --env-file ${src}/infra/selfhost/env.example --env-file /var/lib/nibomo/env \
+          -f ${src}/infra/selfhost/compose.yml -f ${laptopCompose} \
+          up --build --remove-orphans
+      '';
+    };
 
   programs.firefox.enable = true;
   environment.systemPackages = with pkgs; [

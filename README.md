@@ -2,8 +2,8 @@
 
 NixOS configuration for my laptop (GNOME, NixOS 26.05) that also serves Glance,
 Immich, Jellyfin, Navidrome, Paperless-ngx, JobOps, Reactive Resume, Coder,
-Open WebUI, Home Assistant and rmfakecloud to the home Wi-Fi and sends PDFs
-to a reMarkable tablet. The laptop follows the `main` branch: push a change
+Open WebUI, Home Assistant, rmfakecloud and Nibomo to the home Wi-Fi and sends
+PDFs to a reMarkable tablet. The laptop follows the `main` branch: push a change
 here and the laptop applies it on its own within about 5 minutes.
 
 ```
@@ -64,7 +64,7 @@ laptop announces on the Wi-Fi. Macs, iPhones and iPads find these names; so
 does the laptop itself. Android phones, Windows PCs and other Linux machines
 often find only `laptop.local`: on those, use the address with the port, such
 as `http://laptop.local:3001`, which works everywhere except for Reactive
-Resume.
+Resume and Nibomo.
 
 | Service | Address | What for | First time |
 | ------- | ------- | -------- | ---------- |
@@ -79,6 +79,7 @@ Resume.
 | Open WebUI | <http://openwebui.laptop.local> (or `laptop.local:8081`) | chat with AI models, on the laptop or online | the page asks you to create the admin account; see [Open WebUI](#open-webui) |
 | Home Assistant | <http://homeassistant.laptop.local> (or `laptop.local:8123`) | smart home: lights, sensors, the vacuum, automations | the page walks you through creating your account and your home's location; see [Home Assistant](#home-assistant) |
 | rmfakecloud | <http://rmfakecloud.laptop.local> (or `laptop.local:3004`) | the reMarkable tablet's cloud, on the laptop: syncs and backs up the tablet, takes new files | the first sign-in creates the admin account with the username and password you type; then set up the tablet, see [rmfakecloud](#rmfakecloud) |
+| Nibomo | <https://app.nibomo.laptop.local> (only this one, HTTPS) | flashcards that come back just before you'd forget them, in the browser and the iPhone app | trust the laptop's certificate on the device and put your Gmail details on the laptop; see [Nibomo](#nibomo) |
 
 Do the first-time steps right away: until Immich, Jellyfin, Navidrome, JobOps,
 Coder, Open WebUI, Home Assistant and rmfakecloud have an admin account,
@@ -332,6 +333,67 @@ has everything this needs installed; set it up once on the pages:
 The token is kept in Open WebUI's settings, which only its admin sees. To
 take the chat's access away, delete the token in Home Assistant.
 
+### Nibomo
+
+Nibomo is a flashcard app: it shows each card again just before you'd forget
+it. It runs in Docker from Nibomo's own self-hosting setup, which the laptop
+builds from a fixed release (`configuration.nix` says how to move it to a
+newer one; the weekly updates don't). Nibomo works only over HTTPS, so its
+names (`app`, `api`, `auth`, `mcp` and `media` under `nibomo.laptop.local`)
+answer with a certificate from the laptop's own certificate authority.
+Devices that find only `laptop.local` (most Android phones, Windows) can't
+use it.
+
+1. **Trust the laptop's certificate authority on each device.** The laptop
+   created it for itself, and it can vouch only for names under
+   `laptop.local`: trusting it lets it vouch for no other website.
+   - Mac: run this in a terminal (it asks for your password). Safari and
+     Chrome trust it from then on. If Firefox still warns, import the file
+     under Settings → Privacy & Security → View Certificates → Authorities.
+
+     ```bash
+     curl -fsSO http://laptop.local/laptop-ca.crt && sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain laptop-ca.crt
+     ```
+
+   - iPhone or iPad: open <http://laptop.local/laptop-ca.crt> in Safari and
+     allow the download. In Settings, tap Profile Downloaded and install it.
+     Then turn it on under Settings → General → About → Certificate Trust
+     Settings.
+   - Android, if it finds the `.laptop.local` names: install the file under
+     Settings → Security → Encryption & credentials → Install a certificate →
+     CA certificate. The browser accepts it; the Nibomo Android app doesn't,
+     so it can't sync here.
+2. **Gmail for the sign-in codes.** Nibomo signs you in with a code it emails
+   you. Create an app password at <https://myaccount.google.com/apppasswords>
+   (Google asks you to turn on 2-Step Verification first). On the laptop run
+   `sudoedit /var/lib/nibomo/env`, fill in your Gmail address and the app
+   password as the file shows, then run `sudo systemctl restart nibomo`.
+   Only the addresses in `LOCAL_AUTH_ALLOWED_EMAILS` can create an account.
+3. **First start.** The laptop builds Nibomo's images first, which takes
+   several minutes; `journalctl -fu nibomo` shows how far it got. Once Glance
+   shows Nibomo up, open <https://app.nibomo.laptop.local> and sign in with
+   your Gmail address.
+4. **iPhone app:** install Nibomo from the App Store. In its settings, open
+   Server, enter `https://nibomo.laptop.local` as the custom server, then
+   sign in. It reaches the laptop only on the home Wi-Fi.
+
+- **Importing cards:** a Nibomo package (a ZIP with `cards.json`) goes in
+  under Library → Import → Import from Nibomo
+  (<https://app.nibomo.laptop.local/library/import/nibomo>). A deck is a
+  filter by tags: Library → Decks → New deck, with the tag the cards share.
+- **AI chat** is off. To turn it on for every account, add
+  `OPENAI_API_KEY=…` to `/var/lib/nibomo/env` and restart it.
+- **Data:** cards are in Docker's volume `nibomo-selfhost_pgdata`, images in
+  `nibomo-selfhost_objectdata`, its secrets in `/var/lib/nibomo/secrets`.
+  Nibomo's backup guide
+  ([backup-and-upgrade.md](https://github.com/kirill-markin/flashcards-open-source-app/blob/main/docs/self-hosting/backup-and-upgrade.md))
+  applies with the same project name; its `infra/selfhost/.env` and
+  `infra/selfhost/secrets` are `/var/lib/nibomo/env` and
+  `/var/lib/nibomo/secrets` here.
+- **The certificate authority** lives in `/var/lib/laptop-ca`. Keep its
+  `ca.key` there: if it's lost, the laptop makes a new authority and every
+  device has to trust that one instead.
+
 ### Adding a service
 
 Every service in `hosts/laptop/configuration.nix` is meant for the home
@@ -343,6 +405,9 @@ Leave its `openFirewall` off: that would open the port on every network, cable
 and IPv6 included. Anything not in the list stays blocked by the firewall.
 Docker containers get the same treatment only with `networks = [ "host" ]`,
 as JobOps has: a port published the usual Docker way gets past the firewall.
+A service that needs HTTPS gets it like Nibomo: add its names to the
+certificate the `laptop-ca` service signs, and give its nginx host
+`forceSSL` with that certificate.
 
 ## Always on
 
