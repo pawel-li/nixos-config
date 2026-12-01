@@ -377,6 +377,9 @@ use it.
    Server, enter `https://nibomo.laptop.local` as the custom server, then
    sign in. It reaches the laptop only on the home Wi-Fi.
 
+- **"The API is unavailable" although the page opens:** check step 1 on that
+  device. A page let through a certificate warning works only at that one
+  name, and Nibomo's page talks to `api.nibomo.laptop.local` too.
 - **Importing cards:** a Nibomo package (a ZIP with `cards.json`) goes in
   under Library → Import → Import from Nibomo
   (<https://app.nibomo.laptop.local/library/import/nibomo>). A deck is a

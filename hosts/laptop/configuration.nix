@@ -186,10 +186,14 @@ in
     # nginx on 80, or directly on 3000 for ones built before it moved to
     # coder.laptop.local) and its DNS server (53) through it. br-nibomo is
     # the network Nibomo's containers reach the internet on; they look up
-    # names on the internet through that same DNS server.
+    # names on the internet through that same DNS server. UDP 443 (HTTP/3)
+    # is turned away at once instead of ignored, so a browser that still
+    # remembers Nibomo's old HTTP/3 offer (see nginx below) goes back to
+    # HTTPS over TCP straight away rather than waiting for it to time out.
     ''
       iptables -w -A nixos-fw -i wl+ -p tcp -m multiport --dports ${portList wifiTcpPorts} -j nixos-fw-accept
       iptables -w -A nixos-fw -i wl+ -p udp -m multiport --dports ${portList wifiUdpPorts} -j nixos-fw-accept
+      iptables -w -A nixos-fw -i wl+ -p udp --dport 443 -j REJECT
       iptables -w -A nixos-fw -i docker0 -p tcp -m multiport --dports 53,80,3000 -j nixos-fw-accept
       iptables -w -A nixos-fw -i docker0 -p udp --dport 53 -j nixos-fw-accept
       iptables -w -A nixos-fw -i br-nibomo -p tcp --dport 53 -j nixos-fw-accept
@@ -342,6 +346,13 @@ in
           # in the connection matches the one in the request.
           proxy_ssl_server_name on;
           proxy_ssl_name $host;
+          # The gateway offers browsers HTTP/3 (QUIC, over UDP 443), which
+          # nginx doesn't speak and the firewall doesn't let in. Safari takes
+          # the offer and its calls to the API then fail ("Load failed", "The
+          # API is unavailable"). nginx drops the offer and tells browsers to
+          # forget one they kept.
+          proxy_hide_header Alt-Svc;
+          add_header Alt-Svc clear always;
         '';
       };
     })
