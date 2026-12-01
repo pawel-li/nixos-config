@@ -113,6 +113,21 @@ in
     isNormalUser = true;
     description = "Pawel";
     extraGroups = [ "wheel" "networkmanager" ];
+    # The Mac's key, for `ssh pawel@laptop.local` from the home Wi-Fi.
+    openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKT/YvGZUHfZjFXX7XjTvKw17BVJBb1jLWcuwEvl1lym" ];
+  };
+
+  # SSH with a key only, no passwords. Its port is open on Wi-Fi alone (see the
+  # firewall below), so openFirewall, which would open it everywhere, stays off.
+  services.openssh = {
+    enable = true;
+    openFirewall = false;
+    settings = {
+      PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
+      PermitRootLogin = "no";
+      AllowUsers = [ "pawel" ];
+    };
   };
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
@@ -142,6 +157,7 @@ in
   networking.firewall.extraCommands =
     let
       wifiTcpPorts = [
+        22 # SSH, with a key only
         80 # Glance, and every <name>.laptop.local, through nginx
         443 # Nibomo, through nginx (HTTPS)
         8080 # Glance

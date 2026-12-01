@@ -428,6 +428,9 @@ turn it on.
 - **Change something:** edit `hosts/laptop/configuration.nix` (from the Mac or
   from `~/nixos-config` on the laptop), commit, push. The laptop switches to it
   within about 5 minutes.
+- **From the Mac:** `ssh pawel@laptop.local`, on the home Wi-Fi only and only
+  with the Mac's key (`~/.ssh/id_ed25519`). Another computer needs its own
+  public key added to `openssh.authorizedKeys.keys` first.
 - **Apply right away:** `sudo systemctl start nixos-git-deploy`
 - **See what happened:** `journalctl -u nixos-git-deploy`
 - **Pause updates:** `sudo systemctl stop nixos-git-deploy.timer`
