@@ -15,6 +15,14 @@
         ./hosts/laptop/configuration.nix
         ./modules/git-deploy.nix
         {
+          # Match the Home Assistant NixOS module to the unstable 2026.12+ package
+          # below: 26.05's module still injects a default `http:` block into
+          # configuration.yaml, which HA 2026.12 flags as ignored after UI migration.
+          disabledModules = [ "services/home-automation/home-assistant.nix" ];
+          imports = [
+            "${nixpkgs-unstable}/nixos/modules/services/home-automation/home-assistant.nix"
+          ];
+
           nixpkgs.hostPlatform = "x86_64-linux";
           # The commit this system was built from. git-deploy compares it with GitHub.
           system.configurationRevision = self.rev or self.dirtyRev or "dirty";
