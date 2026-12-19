@@ -1042,6 +1042,33 @@ in
     ];
     serviceConfig.RestartSec = 5;
   };
+  # If pawel's background systemd user manager started before pawel was in the
+  # audio group (first deploy without a reboot) and nobody is logged into GNOME
+  # on seat0, restart user@1000 so PipeWire picks up the audio group right away.
+  systemd.services.pawel-audio-group-refresh = {
+    description = "Refresh pawel's PipeWire session if it lacks the audio group";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "wyoming-satellite.service" ];
+    path = [
+      config.systemd.package
+      pkgs.gawk
+      pkgs.gnugrep
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      audio_gid=$(awk -F: '$1 == "audio" { print $3 }' /etc/group)
+      pid=$(systemctl show -p MainPID --value user@1000.service 2>/dev/null || true)
+      if [ -n "$audio_gid" ] && [ -n "$pid" ] && [ "$pid" != "0" ] && [ -r "/proc/$pid/status" ] \
+        && ! grep -qE "^Groups:(.*[[:space:]])?''${audio_gid}([[:space:]]|$)" "/proc/$pid/status" \
+        && ! loginctl list-sessions --no-legend | grep -qE 'pawel.*seat0'; then
+        systemctl restart user@1000.service
+        systemctl --no-block try-restart wyoming-satellite.service
+      fi
+    '';
+  };
 
   # The laptop's own certificate authority, for HTTPS on the home Wi-Fi.
   # Nibomo works only over HTTPS, and no public authority signs certificates
