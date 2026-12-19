@@ -334,17 +334,17 @@ has everything this needs installed; set it up once on the pages:
 The token is kept in Open WebUI's settings, which only its admin sees. To
 take the chat's access away, delete the token in Home Assistant.
 
-#### Local voice assistant (Polish — "Okej klanker")
+#### Local voice assistant (Polish — "Hej Bob")
 
 Speak directly to the laptop to control Home Assistant without opening an app
-or sending audio to the cloud: say **"Okej klanker"**, wait for the chime, then
+or sending audio to the cloud: say **"Hej Bob"**, wait for the soft chime, then
 say e.g. **"Poodkurzaj mój pokój"**, **"Poodkurzaj mój pokój bez mopowania"**,
 **"Posprzątaj cały dom"**, **"Posprzątaj cały dom bez sypialni"**, or a
 compound/delayed command like **"Posprzątaj cały dom bez sypialni za godzinę i
 włącz jazz playlistę na Spotify teraz"**.
 
-Everything runs locally on the laptop: `wyoming-klanker-wake` listens for
-**"Okej klanker"** (using Silero VAD + Polish `faster-whisper tiny-int8`),
+Everything runs locally on the laptop: `wyoming-bob-wake` listens for
+**"Hej Bob"** (using Silero VAD + Polish `faster-whisper tiny-int8`),
 `wyoming-satellite` uses the laptop's microphone and speakers (even at the
 login screen, with nobody logged in), `faster-whisper` (`small-int8`)
 transcribes Polish speech, Home Assistant Assist runs simple commands instantly
@@ -370,7 +370,7 @@ back.
   playlists directly via `script.odtworz_spotify` (and pause with **"Zatrzymaj
   muzykę"**).
 - **Check logs or tune volume:** `journalctl -fu wyoming-satellite` (or
-  `wyoming-klanker-wake`, `wyoming-faster-whisper-default`,
+  `wyoming-bob-wake`, `wyoming-faster-whisper-default`,
   `wyoming-piper-default`). Volume and mute follow PipeWire (`wpctl status` /
   GNOME volume keys).
 

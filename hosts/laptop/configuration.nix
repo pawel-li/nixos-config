@@ -1875,8 +1875,8 @@ in
   };
 
   # Local voice assistant for Home Assistant, running entirely on the laptop
-  # with no cloud services: wyoming-klanker-wake listens for the Polish wake
-  # word ("Okej klanker") using Silero VAD (<1% CPU when quiet) + Polish
+  # with no cloud services: wyoming-bob-wake listens for the Polish wake
+  # word ("Hej Bob") using Silero VAD (<1% CPU when quiet) + Polish
   # faster-whisper tiny-int8 (~0.45s on speech, auto-normalized for far-field
   # male & female Polish voices), wyoming-satellite records from the laptop's
   # microphone and plays replies through its speakers, faster-whisper small-int8
@@ -1885,7 +1885,7 @@ in
   #
   # Polish Piper voices: pl_PL-gosia-medium, pl_PL-darkman-medium,
   # pl_PL-mc_speech-medium.
-  systemd.services.wyoming-klanker-wake =
+  systemd.services.wyoming-bob-wake =
     let
       pythonEnv = pkgs.python3.withPackages (ps: with ps; [
         faster-whisper
@@ -1893,7 +1893,7 @@ in
         wyoming
         numpy
       ]);
-      serverScript = pkgs.writeText "wyoming-klanker-wake.py" ''
+      serverScript = pkgs.writeText "wyoming-bob-wake.py" ''
         import argparse
         import asyncio
         import collections
@@ -1911,15 +1911,15 @@ in
         from wyoming.server import AsyncEventHandler, AsyncServer
         from wyoming.wake import Detect, Detection, NotDetected
 
-        _LOGGER = logging.getLogger("wyoming-klanker-wake")
+        _LOGGER = logging.getLogger("wyoming-bob-wake")
 
         WAKE_RE = re.compile(
-            r"(?:\b(?:ok(?:ej|ey|ay|aj|e)?|o\s*k[ae]j|hej|hey|ej)\b.{0,12}\b"
-            r"(?:klank|clank|klenk|klang|klakier|klaker|kłank|krank|glank|blanker|planker)\w*"
-            r"|(?:ok\w*|o\s*k[ae]j|op\w{0,3}|hej|ej)?\s*(?:klank|clank|klenk|kłank|krank)\w*)",
+            r"(?:\b(?:hej|hey|ej|haj|he|ok(?:ej|ey|ay|aj)?|o\s*k[ae]j)\b[\s,.:;!?-]{0,6}\b"
+            r"(?:bob|bób|bobie|boba|bobu|bop|pop|pob|bobb\w*)\b"
+            r"|\b(?:hej|hey)(?:bob|bób)\b)",
             re.IGNORECASE,
         )
-        PROMPT = "Okej klanker, klimatyzacja, komputer, kuchnia, salon."
+        PROMPT = "Hej Bob, poodkurzaj, klimatyzacja, komputer, kuchnia, salon, sypialnia."
         SAMPLE_RATE = 16000
         VAD_CHUNK_BYTES = 1024  # 512 samples (32 ms) at 16 kHz int16 mono
 
@@ -2035,7 +2035,7 @@ in
                         self.in_speech = False
                         self.silence_frames = 0
                         self.frames_since_check = 0
-                # Long continuous speech ("Okej klanker, poodkurzaj...") -> check every ~1.2 s.
+                # Long continuous speech ("Hej Bob, poodkurzaj...") -> check every ~1.2 s.
                 elif self.frames_since_check >= 38 and len(self.speech_buf) >= int(SAMPLE_RATE * 2 * 1.4):
                     self.frames_since_check = 0
                     await self._check_buffer(bytes(self.speech_buf))
@@ -2045,7 +2045,7 @@ in
                     info = Info(
                         wake=[
                             WakeProgram(
-                                name="klanker-wake",
+                                name="bob-wake",
                                 description="Polish wake-word detection (Silero VAD + faster-whisper tiny)",
                                 attribution=Attribution(
                                     name="SYSTRAN / snakers4",
@@ -2111,8 +2111,8 @@ in
             parser = argparse.ArgumentParser()
             parser.add_argument("--uri", required=True)
             parser.add_argument("--data-dir", required=True)
-            parser.add_argument("--wake-word-name", default="okej_klanker")
-            parser.add_argument("--wake-word-phrase", default="Okej klanker")
+            parser.add_argument("--wake-word-name", default="hej_bob")
+            parser.add_argument("--wake-word-phrase", default="Hej Bob")
             parser.add_argument("--refractory-seconds", type=float, default=2.5)
             args = parser.parse_args()
 
@@ -2144,26 +2144,26 @@ in
       '';
     in
     {
-      description = "Wyoming Polish wake-word server (Silero VAD + faster-whisper tiny: Okej klanker)";
+      description = "Wyoming Polish wake-word server (Silero VAD + faster-whisper tiny: Hej Bob)";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
       environment.HF_HOME = "/tmp";
       serviceConfig = {
         DynamicUser = true;
-        User = "wyoming-klanker-wake";
-        StateDirectory = [ "wyoming/klanker-wake" ];
+        User = "wyoming-bob-wake";
+        StateDirectory = [ "wyoming/bob-wake" ];
         ExecStart = lib.escapeShellArgs [
           "${pythonEnv}/bin/python3"
           "${serverScript}"
           "--uri"
           "tcp://127.0.0.1:10400"
           "--data-dir"
-          "/var/lib/wyoming/klanker-wake"
+          "/var/lib/wyoming/bob-wake"
           "--wake-word-name"
-          "okej_klanker"
+          "hej_bob"
           "--wake-word-phrase"
-          "Okej klanker"
+          "Hej Bob"
         ];
         Restart = "always";
         RestartSec = 5;
@@ -2203,7 +2203,7 @@ in
     model = "small-int8";
     language = "pl";
     beamSize = 2;
-    initialPrompt = "Okej klanker, poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, włącz klimatyzację, klimatyzacja, klima, wietrzenie, wentylacja, nawiew, chłodzenie, grzanie, osuszanie, stopni, za 5 minut, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz jazz teraz na Spotify, playlista, muzyka.";
+    initialPrompt = "Hej Bob, poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, włącz klimatyzację, klimatyzacja, klima, wietrzenie, wentylacja, nawiew, chłodzenie, grzanie, osuszanie, stopni, za 5 minut, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz jazz teraz na Spotify, playlista, muzyka.";
     zeroconf = {
       enable = true;
       name = "faster-whisper";
@@ -2497,17 +2497,84 @@ in
       autoGain = 15;
       noiseSuppression = 1;
     };
-    sounds = {
-      awake = "${pkgs.wyoming-satellite.src}/sounds/awake.wav";
-      done = "${pkgs.wyoming-satellite.src}/sounds/done.wav";
-    };
+    sounds =
+      let
+        # Synthesize gentle, warm marimba-like chimes (22050 Hz 16-bit mono PCM)
+        # instead of wyoming-satellite's sharp default electronic beeps.
+        gentleChimes = pkgs.runCommand "bob-gentle-chimes" {
+          nativeBuildInputs = [ pkgs.python3 ];
+        } ''
+          mkdir -p $out
+          python3 - "$out" << 'PY'
+          import math, os, struct, sys, wave
+
+          SR = 22050
+          out_dir = sys.argv[1]
+
+          def render_chime(path, duration, notes, peak):
+              n = int(SR * duration)
+              buf = [0.0] * n
+              for start, freq, decay, gain in notes:
+                  i0 = int(start * SR)
+                  attack = 0.020
+                  for i in range(i0, n):
+                      t = (i - i0) / SR
+                      env = math.exp(-t / decay)
+                      if t < attack:
+                          env *= 0.5 * (1.0 - math.cos(math.pi * t / attack))
+                      # Warm fundamental + subtle fast-decaying overtones (soft bell/marimba)
+                      sig = (
+                          0.86 * math.sin(2.0 * math.pi * freq * t)
+                          + 0.11 * math.exp(-t / (decay * 0.45)) * math.sin(2.0 * math.pi * (2.0 * freq) * t)
+                          + 0.03 * math.exp(-t / (decay * 0.25)) * math.sin(2.0 * math.pi * (3.0 * freq) * t)
+                      )
+                      buf[i] += gain * env * sig
+              # Smooth cosine fade-out on the last 30 ms to guarantee zero click
+              fade = int(SR * 0.030)
+              for k in range(fade):
+                  buf[n - 1 - k] *= 0.5 * (1.0 - math.cos(math.pi * k / fade))
+              m = max((abs(x) for x in buf), default=1.0) or 1.0
+              scale = peak * 32767.0 / m
+              with wave.open(path, "wb") as w:
+                  w.setnchannels(1)
+                  w.setsampwidth(2)
+                  w.setframerate(SR)
+                  w.writeframes(struct.pack("<" + "h" * n, *(int(max(-32767, min(32767, x * scale))) for x in buf)))
+
+          # Awake: warm, gentle rising fifth (G4 -> D5), soft volume (-12 dBFS)
+          render_chime(
+              os.path.join(out_dir, "awake.wav"),
+              duration=0.38,
+              notes=[
+                  (0.000, 392.00, 0.105, 0.78),
+                  (0.085, 587.33, 0.125, 1.00),
+              ],
+              peak=0.24,
+          )
+          # Done: matching soft falling fifth (D5 -> G4), even gentler (-15 dBFS)
+          render_chime(
+              os.path.join(out_dir, "done.wav"),
+              duration=0.30,
+              notes=[
+                  (0.000, 587.33, 0.085, 0.85),
+                  (0.075, 392.00, 0.105, 0.75),
+              ],
+              peak=0.18,
+          )
+          PY
+        '';
+      in
+      {
+        awake = "${gentleChimes}/awake.wav";
+        done = "${gentleChimes}/done.wav";
+      };
     extraArgs = [
       "--mic-volume-multiplier"
       "3.0"
       "--wake-uri"
       "tcp://127.0.0.1:10400"
       "--wake-word-name"
-      "okej_klanker"
+      "hej_bob"
       "--mic-seconds-to-mute-after-awake-wav"
       "0.25"
       "--zeroconf-name"
@@ -2517,10 +2584,10 @@ in
     ];
   };
   systemd.services.wyoming-satellite = {
-    requires = [ "wyoming-klanker-wake.service" ];
+    requires = [ "wyoming-bob-wake.service" ];
     wants = [ "user@1000.service" ];
     after = [
-      "wyoming-klanker-wake.service"
+      "wyoming-bob-wake.service"
       "user@1000.service"
     ];
     serviceConfig.RestartSec = 5;
