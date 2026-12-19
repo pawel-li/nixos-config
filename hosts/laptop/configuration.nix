@@ -223,6 +223,9 @@ in
     ''
       iptables -w -A nixos-fw -i wl+ -p tcp -m multiport --dports ${portList wifiTcpPorts} -j nixos-fw-accept
       iptables -w -A nixos-fw -i wl+ -p udp -m multiport --dports ${portList wifiUdpPorts} -j nixos-fw-accept
+      # Gree AC discovery broadcasts to 255.255.255.255:7000; conntrack does not
+      # match unicast replies from source port 7000 to a broadcast packet.
+      iptables -w -A nixos-fw -i wl+ -p udp --sport 7000 -j nixos-fw-accept
       iptables -w -A nixos-fw -i wl+ -p udp --dport 443 -j REJECT
       iptables -w -A nixos-fw -i docker0 -p tcp -m multiport --dports 53,80,3000 -j nixos-fw-accept
       iptables -w -A nixos-fw -i docker0 -p udp --dport 53 -j nixos-fw-accept
@@ -858,6 +861,8 @@ in
       "shopping_list"
       # Ecovacs Deebot robot vacuums, through Ecovacs' cloud
       "ecovacs"
+      # Gree split air conditioners (local UDP port 7000)
+      "gree"
       # Lets AI chats outside Home Assistant (Open WebUI) control the home
       "mcp_server"
       # Local voice assistant (Whisper STT, Piper TTS, laptop microphone satellite)
@@ -1572,7 +1577,7 @@ in
     model = "small-int8";
     language = "pl";
     beamSize = 2;
-    initialPrompt = "Poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz Spotify.";
+    initialPrompt = "Poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, klimatyzacja, klima, chłodzenie, grzanie, stopni, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz Spotify.";
     zeroconf = {
       enable = true;
       name = "faster-whisper";
