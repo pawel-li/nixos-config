@@ -214,6 +214,8 @@ in
       wifiUdpPorts = [
         1900 # Jellyfin, for TVs and players that look for media servers
         7359 # Jellyfin, for its apps to find it
+        987 # PlayStation 4 discovery / Home Assistant ps4 integration
+        1987 # PlayStation 4 Second Screen pairing (Home Assistant ps4 integration)
       ];
       # iptables' multiport module takes at most 15 ports per rule.
       chunkPorts =
@@ -900,18 +902,17 @@ in
       # Spotify / Music Assistant playback control
       "spotify"
       "music_assistant"
+      # Philips OLED Android TV + PlayStation 4 control
+      "philips_js"
+      "androidtv_remote"
+      "cast"
+      "ps4"
     ];
     config = {
       default_config = { };
       homeassistant.internal_url = "http://homeassistant.laptop.local";
-      # Takes requests from nginx at homeassistant.laptop.local.
-      http = {
-        use_x_forwarded_for = true;
-        trusted_proxies = [
-          "127.0.0.1"
-          "::1"
-        ];
-      };
+      # HTTP reverse-proxy settings (use_x_forwarded_for, trusted_proxies) were
+      # migrated to the Home Assistant UI under Settings -> System -> Network.
       # Where automations, scenes and scripts made on the page are saved.
       "automation ui" = "!include automations.yaml";
       "scene ui" = "!include scenes.yaml";
