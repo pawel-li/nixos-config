@@ -1327,100 +1327,180 @@ in
     };
 
   # Local voice assistant for Home Assistant, running entirely on the laptop
-  # with no cloud services: wyoming-sherpa-kws listens for the custom wake word
-  # ("Okej klanker") using a tiny 5 MB sherpa-onnx keyword spotter,
-  # wyoming-satellite records from the laptop's microphone and plays replies
-  # through its speakers, faster-whisper transcribes Polish speech to text, and
-  # Piper speaks Home Assistant's Polish replies back. All four listen on
-  # 127.0.0.1 only, so nothing is exposed on the Wi-Fi.
+  # with no cloud services: wyoming-klanker-wake listens for the Polish wake
+  # word ("Okej klanker") using Silero VAD (<1% CPU when quiet) + Polish
+  # faster-whisper tiny-int8 (~0.45s on speech, auto-normalized for far-field
+  # male & female Polish voices), wyoming-satellite records from the laptop's
+  # microphone and plays replies through its speakers, faster-whisper small-int8
+  # transcribes full Polish commands, and Piper speaks replies back. All four
+  # listen on 127.0.0.1 only, so nothing is exposed on the Wi-Fi.
   #
   # Polish Piper voices: pl_PL-gosia-medium, pl_PL-darkman-medium,
   # pl_PL-mc_speech-medium.
-  systemd.services.wyoming-sherpa-kws =
+  systemd.services.wyoming-klanker-wake =
     let
-      kwsModel = pkgs.runCommand "sherpa-onnx-kws-gigaspeech-3.3M" {
-        src = pkgs.fetchurl {
-          url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2";
-          hash = "sha256-8XABO0cW5Btiub/YCWh8IHzveY75vGU01SThevm2Vho=";
-        };
-      } ''
-        mkdir -p "$out"
-        tar -xjf "$src" --strip-components=1 -C "$out"
-      '';
-      keywordsFile = pkgs.writeText "wyoming-sherpa-kws-keywords.txt" ''
-        ▁OKAY ▁C LA N K ER @okej_klanker
-        ▁O K ▁C LA N K ER @okej_klanker
-        ▁O KE Y ▁C LA N K ER @okej_klanker
-        ▁OKAY ▁K LA N K ER @okej_klanker
-        ▁O K ▁K LA N K ER @okej_klanker
-        ▁O KE Y ▁K LA N K ER @okej_klanker
-      '';
       pythonEnv = pkgs.python3.withPackages (ps: with ps; [
-        sherpa-onnx
+        faster-whisper
+        pysilero-vad
         wyoming
         numpy
       ]);
-      serverScript = pkgs.writeText "wyoming-sherpa-kws.py" ''
+      serverScript = pkgs.writeText "wyoming-klanker-wake.py" ''
         import argparse
         import asyncio
+        import collections
         import logging
+        import re
         import time
         from functools import partial
 
         import numpy as np
-        import sherpa_onnx
+        from faster_whisper import WhisperModel
+        from pysilero_vad import SileroVoiceActivityDetector
         from wyoming.audio import AudioChunk, AudioChunkConverter, AudioStart, AudioStop
         from wyoming.event import Event
         from wyoming.info import Attribution, Describe, Info, WakeModel, WakeProgram
         from wyoming.server import AsyncEventHandler, AsyncServer
         from wyoming.wake import Detect, Detection, NotDetected
 
-        _LOGGER = logging.getLogger("wyoming-sherpa-kws")
+        _LOGGER = logging.getLogger("wyoming-klanker-wake")
+
+        WAKE_RE = re.compile(
+            r"\b(ok(ej|ey|ay|e)?|o\s*kej)\b.{0,12}\b"
+            r"(klank\w*|clank\w*|klenk\w*|klang\w*|klakier\w*|klaker\w*|kłank\w*|glank\w*|blanker\w*|planker\w*)",
+            re.IGNORECASE,
+        )
+        PROMPT = "Okej klanker, komputer, karta kredytowa, kawa, kuchnia."
+        SAMPLE_RATE = 16000
+        VAD_CHUNK_BYTES = 1024  # 512 samples (32 ms) at 16 kHz int16 mono
 
 
-        class SherpaKwsEventHandler(AsyncEventHandler):
-            def __init__(self, kws, wake_name, wake_phrase, refractory_seconds, *args, **kwargs):
+        class WhisperWakeEventHandler(AsyncEventHandler):
+            def __init__(self, model, model_lock, wake_name, wake_phrase, refractory_seconds, *args, **kwargs):
                 super().__init__(*args, **kwargs)
-                self.kws = kws
+                self.model = model
+                self.model_lock = model_lock
                 self.wake_name = wake_name
                 self.wake_phrase = wake_phrase
                 self.refractory_seconds = refractory_seconds
-                self.converter = AudioChunkConverter(rate=16000, width=2, channels=1)
-                self.stream = kws.create_stream()
+                self.converter = AudioChunkConverter(rate=SAMPLE_RATE, width=2, channels=1)
+                self.vad = SileroVoiceActivityDetector()
+                self.pcm_remainder = bytearray()
+                self.pre_roll = collections.deque(maxlen=14)  # ~450 ms before speech
+                self.speech_buf = bytearray()
+                self.in_speech = False
+                self.silence_frames = 0
+                self.frames_since_check = 0
                 self.audio_timestamp = 0
                 self.detected = False
                 self.last_detected = 0.0
 
-            def _reset_stream(self):
-                self.stream = self.kws.create_stream()
+            def _reset_buffers(self):
+                self.pcm_remainder.clear()
+                self.pre_roll.clear()
+                self.speech_buf.clear()
+                self.in_speech = False
+                self.silence_frames = 0
+                self.frames_since_check = 0
+                self.vad.reset()
 
-            async def _drain_and_emit(self):
-                while self.kws.is_ready(self.stream):
-                    self.kws.decode_stream(self.stream)
-                    result = self.kws.get_result(self.stream)
-                    if result:
-                        self.kws.reset_stream(self.stream)
-                        now = time.monotonic()
-                        if now - self.last_detected >= self.refractory_seconds:
-                            self.last_detected = now
-                            self.detected = True
-                            _LOGGER.info("Detected wake word: %s (matched %s)", self.wake_name, result)
-                            await self.write_event(
-                                Detection(name=self.wake_name, timestamp=self.audio_timestamp).event()
-                            )
-                            return True
+            def _transcribe_sync(self, raw_pcm: bytes) -> str:
+                samples = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
+                if len(samples) < SAMPLE_RATE // 3:
+                    return ""
+                peak = float(np.max(np.abs(samples)))
+                if peak < 0.003:
+                    return ""
+                # Normalize quiet far-field microphone audio before Whisper.
+                samples = samples * min(0.8 / peak, 25.0)
+                pad = np.zeros(SAMPLE_RATE // 4, dtype=np.float32)
+                padded = np.concatenate([pad, samples, pad])
+                segs, _ = self.model.transcribe(
+                    padded,
+                    language="pl",
+                    beam_size=1,
+                    best_of=1,
+                    initial_prompt=PROMPT,
+                    condition_on_previous_text=False,
+                    vad_filter=False,
+                )
+                return " ".join(s.text for s in segs).strip()
+
+            async def _check_buffer(self, raw_pcm: bytes) -> bool:
+                if time.monotonic() - self.last_detected < self.refractory_seconds:
+                    return False
+                async with self.model_lock:
+                    text = await asyncio.to_thread(self._transcribe_sync, raw_pcm)
+                if not text:
+                    return False
+                _LOGGER.info("Heard speech: %r", text)
+                if WAKE_RE.search(text):
+                    self.last_detected = time.monotonic()
+                    self.detected = True
+                    _LOGGER.info("Detected wake word %s in %r", self.wake_name, text)
+                    await self.write_event(
+                        Detection(name=self.wake_name, timestamp=self.audio_timestamp).event()
+                    )
+                    self._reset_buffers()
+                    return True
                 return False
+
+            async def _process_frame(self, frame: bytes):
+                prob = self.vad.process_chunk(frame)
+                is_speech = prob >= 0.35
+
+                if not self.in_speech:
+                    self.pre_roll.append(frame)
+                    if is_speech:
+                        self.in_speech = True
+                        self.silence_frames = 0
+                        self.frames_since_check = 0
+                        self.speech_buf.clear()
+                        for old in self.pre_roll:
+                            self.speech_buf.extend(old)
+                    return
+
+                self.speech_buf.extend(frame)
+                self.frames_since_check += 1
+                if is_speech:
+                    self.silence_frames = 0
+                else:
+                    self.silence_frames += 1
+
+                # Keep at most the most recent 2.6 s in the sliding buffer.
+                max_bytes = int(SAMPLE_RATE * 2 * 2.6)
+                if len(self.speech_buf) > max_bytes:
+                    del self.speech_buf[: len(self.speech_buf) - max_bytes]
+
+                # Speaker paused for >= 350 ms after >= 450 ms of speech -> check & reset.
+                if self.silence_frames >= 11:
+                    if len(self.speech_buf) >= int(SAMPLE_RATE * 2 * 0.45):
+                        audio_copy = bytes(self.speech_buf)
+                        self.speech_buf.clear()
+                        self.in_speech = False
+                        self.silence_frames = 0
+                        self.frames_since_check = 0
+                        await self._check_buffer(audio_copy)
+                    else:
+                        self.speech_buf.clear()
+                        self.in_speech = False
+                        self.silence_frames = 0
+                        self.frames_since_check = 0
+                # Long continuous speech ("Okej klanker, poodkurzaj...") -> check every ~1.2 s.
+                elif self.frames_since_check >= 38 and len(self.speech_buf) >= int(SAMPLE_RATE * 2 * 1.4):
+                    self.frames_since_check = 0
+                    await self._check_buffer(bytes(self.speech_buf))
 
             async def handle_event(self, event: Event) -> bool:
                 if Describe.is_type(event.type):
                     info = Info(
                         wake=[
                             WakeProgram(
-                                name="sherpa-kws",
-                                description="Local keyword spotting with sherpa-onnx",
+                                name="klanker-wake",
+                                description="Polish wake-word detection (Silero VAD + faster-whisper tiny)",
                                 attribution=Attribution(
-                                    name="k2-fsa",
-                                    url="https://github.com/k2-fsa/sherpa-onnx",
+                                    name="SYSTRAN / snakers4",
+                                    url="https://github.com/SYSTRAN/faster-whisper",
                                 ),
                                 installed=True,
                                 version="1.0.0",
@@ -1430,11 +1510,11 @@ in
                                         description=self.wake_phrase,
                                         phrase=self.wake_phrase,
                                         attribution=Attribution(
-                                            name="k2-fsa",
-                                            url="https://github.com/k2-fsa/sherpa-onnx",
+                                            name="SYSTRAN",
+                                            url="https://github.com/SYSTRAN/faster-whisper",
                                         ),
                                         installed=True,
-                                        languages=["pl", "en"],
+                                        languages=["pl"],
                                         version="1.0.0",
                                     )
                                 ],
@@ -1445,12 +1525,12 @@ in
                     return True
 
                 if Detect.is_type(event.type):
-                    self._reset_stream()
+                    self._reset_buffers()
                     self.detected = False
                     return True
 
                 if AudioStart.is_type(event.type):
-                    self._reset_stream()
+                    self._reset_buffers()
                     self.audio_timestamp = 0
                     self.detected = False
                     return True
@@ -1459,20 +1539,19 @@ in
                     chunk = self.converter.convert(AudioChunk.from_event(event))
                     self.audio_timestamp = chunk.timestamp or self.audio_timestamp
                     if chunk.audio:
-                        samples = np.frombuffer(chunk.audio, dtype=np.int16).astype(np.float32) / 32768.0
-                        self.stream.accept_waveform(16000, samples)
-                        await self._drain_and_emit()
+                        self.pcm_remainder.extend(chunk.audio)
+                        while len(self.pcm_remainder) >= VAD_CHUNK_BYTES:
+                            frame = bytes(self.pcm_remainder[:VAD_CHUNK_BYTES])
+                            del self.pcm_remainder[:VAD_CHUNK_BYTES]
+                            await self._process_frame(frame)
                     return True
 
                 if AudioStop.is_type(event.type):
-                    if not self.detected:
-                        # Flush Zipformer right-context frames when speaker pauses right after wake word.
-                        self.stream.accept_waveform(16000, np.zeros(6400, dtype=np.float32))
-                        self.stream.input_finished()
-                        await self._drain_and_emit()
+                    if not self.detected and len(self.speech_buf) >= int(SAMPLE_RATE * 2 * 0.4):
+                        await self._check_buffer(bytes(self.speech_buf))
                     if not self.detected:
                         await self.write_event(NotDetected().event())
-                    self._reset_stream()
+                    self._reset_buffers()
                     self.detected = False
                     return True
 
@@ -1482,32 +1561,28 @@ in
         async def main():
             parser = argparse.ArgumentParser()
             parser.add_argument("--uri", required=True)
-            parser.add_argument("--model-dir", required=True)
-            parser.add_argument("--keywords-file", required=True)
+            parser.add_argument("--data-dir", required=True)
             parser.add_argument("--wake-word-name", default="okej_klanker")
             parser.add_argument("--wake-word-phrase", default="Okej klanker")
-            parser.add_argument("--threshold", type=float, default=0.25)
-            parser.add_argument("--keywords-score", type=float, default=1.5)
-            parser.add_argument("--refractory-seconds", type=float, default=2.0)
+            parser.add_argument("--refractory-seconds", type=float, default=2.5)
             args = parser.parse_args()
 
             logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
-            kws = sherpa_onnx.KeywordSpotter(
-                tokens=f"{args.model_dir}/tokens.txt",
-                encoder=f"{args.model_dir}/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                decoder=f"{args.model_dir}/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                joiner=f"{args.model_dir}/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                num_threads=2,
-                keywords_file=args.keywords_file,
-                keywords_score=args.keywords_score,
-                keywords_threshold=args.threshold,
+            model = WhisperModel(
+                "tiny",
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=4,
+                download_root=args.data_dir,
             )
+            model_lock = asyncio.Lock()
             server = AsyncServer.from_uri(args.uri)
             _LOGGER.info("Ready (%s at %s)", args.wake_word_phrase, args.uri)
             await server.run(
                 partial(
-                    SherpaKwsEventHandler,
-                    kws,
+                    WhisperWakeEventHandler,
+                    model,
+                    model_lock,
                     args.wake_word_name,
                     args.wake_word_phrase,
                     args.refractory_seconds,
@@ -1520,20 +1595,22 @@ in
       '';
     in
     {
-      description = "Wyoming custom wake-word server (sherpa-onnx KWS: Okej klanker)";
+      description = "Wyoming Polish wake-word server (Silero VAD + faster-whisper tiny: Okej klanker)";
       wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      environment.HF_HOME = "/tmp";
       serviceConfig = {
         DynamicUser = true;
-        User = "wyoming-sherpa-kws";
+        User = "wyoming-klanker-wake";
+        StateDirectory = [ "wyoming/klanker-wake" ];
         ExecStart = lib.escapeShellArgs [
           "${pythonEnv}/bin/python3"
           "${serverScript}"
           "--uri"
           "tcp://127.0.0.1:10400"
-          "--model-dir"
-          "${kwsModel}"
-          "--keywords-file"
-          "${keywordsFile}"
+          "--data-dir"
+          "/var/lib/wyoming/klanker-wake"
           "--wake-word-name"
           "okej_klanker"
           "--wake-word-phrase"
@@ -1544,7 +1621,7 @@ in
         CapabilityBoundingSet = "";
         DevicePolicy = "closed";
         LockPersonality = true;
-        MemoryDenyWriteExecute = false; # onnxruntime
+        MemoryDenyWriteExecute = false; # onnxruntime / ggml
         PrivateDevices = true;
         PrivateUsers = true;
         ProtectHome = true;
@@ -1603,11 +1680,19 @@ in
     group = "users";
     name = "Laptop";
     uri = "tcp://127.0.0.1:10700";
+    microphone = {
+      # The laptop's built-in DMIC is quiet from across the room; boost gain
+      # and keep noise suppression gentle so far-field speech stays crisp.
+      autoGain = 15;
+      noiseSuppression = 1;
+    };
     sounds = {
       awake = "${pkgs.wyoming-satellite.src}/sounds/awake.wav";
       done = "${pkgs.wyoming-satellite.src}/sounds/done.wav";
     };
     extraArgs = [
+      "--mic-volume-multiplier"
+      "3.0"
       "--wake-uri"
       "tcp://127.0.0.1:10400"
       "--wake-word-name"
@@ -1621,10 +1706,10 @@ in
     ];
   };
   systemd.services.wyoming-satellite = {
-    requires = [ "wyoming-sherpa-kws.service" ];
+    requires = [ "wyoming-klanker-wake.service" ];
     wants = [ "user@1000.service" ];
     after = [
-      "wyoming-sherpa-kws.service"
+      "wyoming-klanker-wake.service"
       "user@1000.service"
     ];
     serviceConfig.RestartSec = 5;

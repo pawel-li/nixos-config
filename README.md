@@ -342,13 +342,14 @@ say e.g. **"Poodkurzaj mój pokój"**, **"Poodkurzaj mój pokój bez mopowania"*
 compound/delayed command like **"Posprzątaj cały dom bez sypialni za godzinę i
 włącz jazz playlistę na Spotify teraz"**.
 
-Everything runs locally on the laptop: `wyoming-sherpa-kws` listens for **"Okej
-klanker"** (using a 5 MB `sherpa-onnx` keyword spotter), `wyoming-satellite`
-uses the laptop's microphone and speakers (even at the login screen, with
-nobody logged in), `faster-whisper` (`small-int8`) transcribes Polish speech,
-Home Assistant Assist runs simple commands instantly and hands compound /
-delayed / multi-action commands to local Ollama (`qwen3:4b-instruct`), and
-`Piper` (`pl_PL-gosia-medium`) speaks the reply back.
+Everything runs locally on the laptop: `wyoming-klanker-wake` listens for
+**"Okej klanker"** (using Silero VAD + Polish `faster-whisper tiny-int8`),
+`wyoming-satellite` uses the laptop's microphone and speakers (even at the
+login screen, with nobody logged in), `faster-whisper` (`small-int8`)
+transcribes Polish speech, Home Assistant Assist runs simple commands instantly
+and hands compound / delayed / multi-action commands to local Ollama
+(`qwen3:4b-instruct`), and `Piper` (`pl_PL-gosia-medium`) speaks the reply
+back.
 
 - **Vac + mop by default:** Zgredek switches to `vacuum_and_mop` automatically
   on every cleaning command, and switches to `vacuum` (vac-only) only when you
@@ -360,7 +361,7 @@ delayed / multi-action commands to local Ollama (`qwen3:4b-instruct`), and
   Once you add the Spotify integration in Settings → Devices & services, voice
   commands can also start playlists via `script.odtworz_spotify`.
 - **Check logs or tune volume:** `journalctl -fu wyoming-satellite` (or
-  `wyoming-sherpa-kws`, `wyoming-faster-whisper-default`,
+  `wyoming-klanker-wake`, `wyoming-faster-whisper-default`,
   `wyoming-piper-default`). Volume and mute follow PipeWire (`wpctl status` /
   GNOME volume keys).
 
