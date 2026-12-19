@@ -77,7 +77,8 @@ Resume and Nibomo.
 | Reactive Resume | <http://resume.laptop.local> (only this one) | resume builder; JobOps can write its CVs into it | the page asks you to create your account; see [Reactive Resume](#reactive-resume) |
 | Coder | <http://coder.laptop.local> (or `laptop.local:3000`) | development machines on the laptop that you or an AI agent start on demand | the page asks you to create the admin account; see [Coder](#coder) |
 | Open WebUI | <http://openwebui.laptop.local> (or `laptop.local:8081`) | chat with AI models, on the laptop or online | the page asks you to create the admin account; see [Open WebUI](#open-webui) |
-| Home Assistant | <http://homeassistant.laptop.local> (or `laptop.local:8123`) | smart home: lights, sensors, the vacuum, automations | the page walks you through creating your account and your home's location; see [Home Assistant](#home-assistant) |
+| Home Assistant | <http://homeassistant.laptop.local> (or `laptop.local:8123`) | smart home: lights, sensors, the vacuum, AC, automations | the page walks you through creating your account and your home's location; see [Home Assistant](#home-assistant) |
+| Music Assistant | <http://music.laptop.local> (or `laptop.local:8095`) | Spotify & AirPlay/Snapcast music bridge for Home Assistant (plays on the laptop's speakers too) | open the page to create an account, add the Spotify music provider and Snapcast/AirPlay player providers, then connect it in Home Assistant |
 | rmfakecloud | <http://rmfakecloud.laptop.local> (or `laptop.local:3004`) | the reMarkable tablet's cloud, on the laptop: syncs and backs up the tablet, takes new files | the first sign-in creates the admin account with the username and password you type; then set up the tablet, see [rmfakecloud](#rmfakecloud) |
 | Nibomo | <https://app.nibomo.laptop.local> (only this one, HTTPS) | flashcards that come back just before you'd forget them, in the browser and the iPhone app | trust the laptop's certificate on the device, then sign in with any address ending in `@laptop.local`; see [Nibomo](#nibomo) |
 
@@ -356,10 +357,18 @@ back.
   specify **"bez mopowania"** / **"tylko odkurz"** / **"samo odkurzanie"**.
 - **Mapped rooms & aliases:** `Mój pokój` (*biuro*), `Kuchnia`, `Łazienka`,
   `Salon`, `Przedpokój` (*korytarz*, *hol*), and `Sypialnia` (*pokój kota*).
-- **Cancel a delayed cleaning:** say **"Anuluj zaplanowane sprzątanie"**.
-- **Spotify:** `spotify` is installed in Home Assistant (`extraComponents`).
-  Once you add the Spotify integration in Settings → Devices & services, voice
-  commands can also start playlists via `script.odtworz_spotify`.
+- **Cancel a delayed cleaning or AC command:** say **"Anuluj zaplanowane
+  sprzątanie"** or **"Anuluj zaplanowaną klimatyzację"**.
+- **Air conditioning (Gree):** say e.g. **"Włącz klimatyzację na wietrzenie"**,
+  **"Wyłącz klimatyzację"**, or delayed/compound commands like **"Poodkurzaj w
+  salonie, włącz klimatyzację na wietrzenie za 5 minut i włącz jazz teraz na
+  Spotify"** (via `script.steruj_klimatyzacja`).
+- **Spotify (via Music Assistant):** `services.music-assistant` runs at
+  <http://music.laptop.local> with a local `snapclient` outputting to the
+  laptop's speakers plus AirPlay support, connected to Home Assistant via the
+  `music_assistant` integration so voice commands can search and play Spotify
+  playlists directly via `script.odtworz_spotify` (and pause with **"Zatrzymaj
+  muzykę"**).
 - **Check logs or tune volume:** `journalctl -fu wyoming-satellite` (or
   `wyoming-klanker-wake`, `wyoming-faster-whisper-default`,
   `wyoming-piper-default`). Volume and mute follow PipeWire (`wpctl status` /

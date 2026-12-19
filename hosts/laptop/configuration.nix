@@ -14,6 +14,7 @@ let
     coder = 3000;
     openwebui = 8081;
     homeassistant = 8123;
+    music = 8095; # Music Assistant
     rmfakecloud = 3004; # Immich's machine learning has 3003
   };
   webAppHosts = map (name: "${name}.laptop.local") (lib.attrNames webApps);
@@ -202,6 +203,11 @@ in
         3000 # Coder
         8081 # Open WebUI
         8123 # Home Assistant
+        8095 # Music Assistant web UI
+        8097 # Music Assistant audio stream server
+        7000 # Music Assistant AirPlay
+        1704 # Snapcast audio stream (Music Assistant)
+        1780 # Snapcast web/HTTP RPC (Music Assistant)
         3004 # rmfakecloud
       ];
       wifiUdpPorts = [
@@ -226,6 +232,8 @@ in
       # Gree AC discovery broadcasts to 255.255.255.255:7000; conntrack does not
       # match unicast replies from source port 7000 to a broadcast packet.
       iptables -w -A nixos-fw -i wl+ -p udp --sport 7000 -j nixos-fw-accept
+      # Music Assistant AirPlay streams use UDP ephemeral ports on the Wi-Fi.
+      iptables -w -A nixos-fw -i wl+ -p udp --dport 32768:65535 -j nixos-fw-accept
       iptables -w -A nixos-fw -i wl+ -p udp --dport 443 -j REJECT
       iptables -w -A nixos-fw -i docker0 -p tcp -m multiport --dports 53,80,3000 -j nixos-fw-accept
       iptables -w -A nixos-fw -i docker0 -p udp --dport 53 -j nixos-fw-accept
@@ -313,6 +321,12 @@ in
                       url = "http://homeassistant.laptop.local";
                       check-url = "http://127.0.0.1:8123/manifest.json";
                       icon = "di:home-assistant";
+                    }
+                    {
+                      title = "Music Assistant";
+                      url = "http://music.laptop.local";
+                      check-url = "http://127.0.0.1:8095/";
+                      icon = "di:music-assistant";
                     }
                     {
                       title = "rmfakecloud";
@@ -869,8 +883,9 @@ in
       "wyoming"
       # Local LLM conversation agent for compound / delayed / multi-action commands
       "ollama"
-      # Spotify playback control
+      # Spotify / Music Assistant playback control
       "spotify"
+      "music_assistant"
     ];
     config = {
       default_config = { };
@@ -888,8 +903,10 @@ in
       "scene ui" = "!include scenes.yaml";
       "script ui" = "!include scripts.yaml";
       # Declarative voice-assistant scripts (loaded alongside UI scripts above).
-      # Expose `sprzataj_dom`, `anuluj_zaplanowane_sprzatanie`, and
-      # `odtworz_spotify` to Assist so Ollama can call them in compound commands.
+      # Expose `sprzataj_dom`, `anuluj_zaplanowane_sprzatanie`,
+      # `steruj_klimatyzacja`, `anuluj_zaplanowana_klimatyzacje`,
+      # `odtworz_spotify`, and `zatrzymaj_muzyke` to Assist so Ollama can call
+      # them in compound or delayed commands.
       "script nix" = {
         sprzataj_dom_wykonaj = {
           alias = "Sprzątaj dom (wykonanie)";
@@ -1085,48 +1102,309 @@ in
             }
           ];
         };
-        odtworz_spotify = {
-          alias = "Odtwórz Spotify";
-          description = "Włącza muzykę lub playlistę na Spotify (np. jazz, rock, ulubione).";
-          fields = {
-            query = {
-              name = "Muzyka lub playlista";
-              description = "Czego szukać / jaka playlista na Spotify (np. jazz).";
-              required = true;
-              selector.text = { };
-            };
-          };
+        steruj_klimatyzacja_wykonaj = {
+          alias = "Steruj klimatyzacją (wykonanie)";
+          mode = "restart";
           sequence = [
             {
-              variables.spotify_players = "{{ states.media_player | selectattr('entity_id', 'match', '^media_player\\.spotify') | map(attribute='entity_id') | list }}";
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ delay_minutes | default(0) | int(0) > 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  delay.minutes = "{{ delay_minutes | int(0) }}";
+                }
+              ];
+            }
+            {
+              variables = {
+                mode_map = {
+                  wietrzenie = "fan_only";
+                  wentylacja = "fan_only";
+                  "wentylację" = "fan_only";
+                  wentylacje = "fan_only";
+                  nawiew = "fan_only";
+                  wentylator = "fan_only";
+                  fan = "fan_only";
+                  fan_only = "fan_only";
+                  "chłodzenie" = "cool";
+                  chlodzenie = "cool";
+                  "chłódź" = "cool";
+                  chlodz = "cool";
+                  cool = "cool";
+                  grzanie = "heat";
+                  ogrzewanie = "heat";
+                  grzej = "heat";
+                  heat = "heat";
+                  osuszanie = "dry";
+                  osusz = "dry";
+                  dry = "dry";
+                  auto = "auto";
+                  automatyczny = "auto";
+                  automatyczne = "auto";
+                  "włącz" = "auto";
+                  wlacz = "auto";
+                  on = "auto";
+                  "wyłącz" = "off";
+                  wylacz = "off";
+                  stop = "off";
+                  off = "off";
+                };
+                fan_map = {
+                  auto = "auto";
+                  automatyczny = "auto";
+                  cichy = "low";
+                  cicho = "low";
+                  niski = "low";
+                  wolny = "low";
+                  low = "low";
+                  "medium low" = "medium low";
+                  "średnio niski" = "medium low";
+                  "średni" = "medium";
+                  sredni = "medium";
+                  medium = "medium";
+                  "medium high" = "medium high";
+                  "średnio wysoki" = "medium high";
+                  wysoki = "high";
+                  szybki = "high";
+                  mocny = "high";
+                  max = "high";
+                  high = "high";
+                };
+                raw_mode = "{{ mode | default('auto') | string | trim | lower }}";
+                hvac_mode = "{{ mode_map[raw_mode] if raw_mode in mode_map else (raw_mode if raw_mode in ['auto', 'cool', 'dry', 'fan_only', 'heat', 'off'] else 'auto') }}";
+                raw_fan = "{{ fan_mode | default('') | string | trim | lower }}";
+                mapped_fan = "{{ fan_map[raw_fan] if raw_fan in fan_map else '' }}";
+                temp_num = "{{ temperature | default(0) | float(0) }}";
+                target_climates = "{{ [entity_id | string | trim] if (entity_id | default('') | string | trim | length > 0 and states(entity_id | string | trim) not in ['unknown', 'unavailable']) else (states.climate | map(attribute='entity_id') | list) }}";
+              };
             }
             {
               "if" = [
                 {
                   condition = "template";
-                  value_template = "{{ spotify_players | length > 0 }}";
+                  value_template = "{{ target_climates | length > 0 }}";
                 }
               ];
               "then" = [
                 {
-                  action = "media_player.play_media";
-                  target.entity_id = "{{ spotify_players[0] }}";
+                  action = "climate.set_hvac_mode";
+                  target.entity_id = "{{ target_climates }}";
+                  data.hvac_mode = "{{ hvac_mode }}";
+                }
+                {
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ temp_num >= 16 and temp_num <= 30 and hvac_mode in ['auto', 'cool', 'heat', 'dry'] }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "climate.set_temperature";
+                      target.entity_id = "{{ target_climates }}";
+                      data.temperature = "{{ temp_num }}";
+                    }
+                  ];
+                }
+                {
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ mapped_fan | length > 0 and hvac_mode != 'off' }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "climate.set_fan_mode";
+                      target.entity_id = "{{ target_climates }}";
+                      data.fan_mode = "{{ mapped_fan }}";
+                    }
+                  ];
+                }
+              ];
+            }
+          ];
+        };
+        steruj_klimatyzacja = {
+          alias = "Steruj klimatyzacją";
+          description = "Włącza, wyłącza lub ustawia tryb klimatyzacji (Gree), opcjonalnie z temperaturą, prędkością nawiewu lub opóźnieniem w minutach. Tryby: fan_only (wietrzenie / wentylacja / nawiew), cool (chłodzenie), heat (grzanie), dry (osuszanie), auto, off (wyłącz). Użyj tego skryptu zawsze dla poleceń klimatyzacji, szczególnie gdy jest tryb (np. wietrzenie) albo opóźnienie (np. za 5 minut).";
+          mode = "parallel";
+          fields = {
+            mode = {
+              name = "Tryb pracy";
+              description = "Tryb: fan_only (wietrzenie/wentylacja/nawiew), cool (chłodzenie), heat (grzanie), dry (osuszanie), auto, albo off (wyłącz).";
+              required = true;
+              selector.text = { };
+            };
+            temperature = {
+              name = "Temperatura";
+              description = "Opcjonalna docelowa temperatura w stopniach Celsjusza (16-30; pomiń dla wietrzenia/off).";
+              selector.number = {
+                min = 16;
+                max = 30;
+                step = 1;
+              };
+            };
+            fan_mode = {
+              name = "Prędkość nawiewu";
+              description = "Opcjonalna prędkość wentylatora: auto, low, medium low, medium, medium high, high.";
+              selector.text = { };
+            };
+            delay_minutes = {
+              name = "Opóźnienie w minutach";
+              description = "Za ile minut wykonać polecenie (0 = teraz, 5 = za 5 minut, 60 = za godzinę).";
+              default = 0;
+              selector.number = {
+                min = 0;
+                max = 1440;
+                step = 1;
+              };
+            };
+          };
+          sequence = [
+            {
+              # Non-blocking launch so delayed AC jobs return immediately and allow
+              # other tools (vacuum, Spotify) to run in the same voice command.
+              action = "script.turn_on";
+              target.entity_id = "script.steruj_klimatyzacja_wykonaj";
+              data.variables = {
+                mode = "{{ mode | default('auto') }}";
+                temperature = "{{ temperature | default(0) }}";
+                fan_mode = "{{ fan_mode | default('') }}";
+                delay_minutes = "{{ delay_minutes | default(0) | int(0) }}";
+              };
+            }
+          ];
+        };
+        anuluj_zaplanowana_klimatyzacje = {
+          alias = "Anuluj zaplanowaną klimatyzację";
+          description = "Anuluje oczekujące, opóźnione włączenie lub zmianę trybu klimatyzacji.";
+          sequence = [
+            {
+              action = "script.turn_off";
+              target.entity_id = "script.steruj_klimatyzacja_wykonaj";
+            }
+          ];
+        };
+        odtworz_spotify = {
+          alias = "Odtwórz Spotify";
+          description = "Włącza muzykę, playlistę, wykonawcę lub gatunek na Spotify przez Music Assistant (np. jazz, rock, chill). Użyj tego skryptu zawsze, gdy użytkownik prosi o włączenie muzyki lub playlisty na Spotify.";
+          fields = {
+            query = {
+              name = "Muzyka lub playlista";
+              description = "Czego szukać na Spotify (np. jazz, rock, chill, Miles Davis).";
+              required = true;
+              selector.text = { };
+            };
+            media_type = {
+              name = "Typ treści";
+              description = "Opcjonalny typ: playlist (domyślnie), track, artist, album, radio.";
+              default = "playlist";
+              selector.text = { };
+            };
+          };
+          sequence = [
+            {
+              variables = {
+                clean_query = ''
+                  {% set q = (query | default("") | string | trim) %}
+                  {% set cleaned = q | regex_replace("(?i)\\b(na\\s+spotify|w\\s+spotify|spotify|playlist[aęey]|teraz|od\\s+razu|muzyk[aęei])\\b", "") | regex_replace("\\s+", " ") | trim %}
+                  {{ cleaned if (cleaned | length > 0) else q }}
+                '';
+                raw_type = "{{ media_type | default('playlist') | string | trim | lower }}";
+                clean_type = "{{ raw_type if raw_type in ['playlist', 'track', 'artist', 'album', 'radio', 'podcast', 'audiobook'] else 'playlist' }}";
+                ma_players = "{{ states.media_player | selectattr('attributes.mass_player_type', 'defined') | rejectattr('state', 'in', ['unavailable', 'unknown']) | map(attribute='entity_id') | list }}";
+                spotify_players = "{{ states.media_player | selectattr('entity_id', 'match', '^media_player\\.spotify') | rejectattr('state', 'in', ['unavailable', 'unknown']) | map(attribute='entity_id') | list }}";
+              };
+            }
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ ma_players | length > 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  action = "music_assistant.play_media";
+                  target.entity_id = "{{ ma_players[0] }}";
                   data = {
-                    media_content_type = "playlist";
-                    media_content_id = "{{ query }}";
+                    media_id = "{{ clean_query }}";
+                    media_type = "{{ clean_type }}";
+                    enqueue = "replace";
+                    radio_mode = true;
                   };
+                }
+                {
+                  variables.result = {
+                    ok = true;
+                    player = "{{ ma_players[0] }}";
+                    query = "{{ clean_query }}";
+                    media_type = "{{ clean_type }}";
+                  };
+                }
+                {
+                  stop = "";
+                  response_variable = "result";
                 }
               ];
               "else" = [
                 {
-                  variables.result = {
-                    ok = false;
-                    message = "Spotify nie jest jeszcze połączone w Home Assistant — dodaj integrację Spotify w Ustawieniach.";
-                  };
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ spotify_players | length > 0 }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "media_player.play_media";
+                      target.entity_id = "{{ spotify_players[0] }}";
+                      data = {
+                        media_content_type = "{{ clean_type }}";
+                        media_content_id = "{{ clean_query }}";
+                      };
+                    }
+                  ];
+                  "else" = [
+                    {
+                      variables.result = {
+                        ok = false;
+                        message = "Spotify nie jest jeszcze połączone w Music Assistant (http://music.laptop.local) ani w Home Assistant.";
+                      };
+                    }
+                    {
+                      stop = "Spotify nie jest jeszcze skonfigurowane";
+                      response_variable = "result";
+                    }
+                  ];
                 }
+              ];
+            }
+          ];
+        };
+        zatrzymaj_muzyke = {
+          alias = "Zatrzymaj muzykę";
+          description = "Pauzuje lub zatrzymuje odtwarzaną muzykę na Spotify / Music Assistant.";
+          sequence = [
+            {
+              variables.active_players = "{{ states.media_player | selectattr('state', 'eq', 'playing') | map(attribute='entity_id') | list }}";
+            }
+            {
+              "if" = [
                 {
-                  stop = "Spotify nie jest jeszcze skonfigurowane";
-                  response_variable = "result";
+                  condition = "template";
+                  value_template = "{{ active_players | length > 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  action = "media_player.media_pause";
+                  target.entity_id = "{{ active_players }}";
                 }
               ];
             }
@@ -1234,6 +1512,38 @@ in
             action = "script.anuluj_zaplanowane_sprzatanie";
           };
         };
+        ClimateSetMode = {
+          speech.text = "Ustawiam klimatyzację na {{ mode }}";
+          action = {
+            action = "script.steruj_klimatyzacja";
+            data = {
+              mode = "{{ mode }}";
+              delay_minutes = 0;
+            };
+          };
+        };
+        ClimateTurnOff = {
+          speech.text = "Wyłączam klimatyzację";
+          action = {
+            action = "script.steruj_klimatyzacja";
+            data = {
+              mode = "off";
+              delay_minutes = 0;
+            };
+          };
+        };
+        CancelScheduledClimate = {
+          speech.text = "Anulowano zaplanowaną klimatyzację";
+          action = {
+            action = "script.anuluj_zaplanowana_klimatyzacje";
+          };
+        };
+        MediaStopMusic = {
+          speech.text = "Zatrzymuję muzykę";
+          action = {
+            action = "script.zatrzymaj_muzyke";
+          };
+        };
       };
     };
   };
@@ -1296,6 +1606,39 @@ in
               - sentences:
                   - "(anuluj|odwołaj) [zaplanowane] (sprzątanie|odkurzanie)"
       '';
+      climateCustomSentences = pkgs.writeText "ha-custom-sentences-pl-climate.yaml" ''
+        language: "pl"
+        lists:
+          climate_mode:
+            values:
+              - in: "(wietrzenie|wentylacja|wentylację|wentylacje|nawiew|wentylator)"
+                out: "fan_only"
+              - in: "(chłodzenie|chlodzenie)"
+                out: "cool"
+              - in: "(grzanie|ogrzewanie)"
+                out: "heat"
+              - in: "(osuszanie)"
+                out: "dry"
+              - in: "(auto|automatyczny)"
+                out: "auto"
+        intents:
+          ClimateSetMode:
+            data:
+              - sentences:
+                  - "(włącz|wlacz|ustaw|przełącz|przelacz) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime) [na] {climate_mode:mode}"
+          ClimateTurnOff:
+            data:
+              - sentences:
+                  - "(wyłącz|wylacz|zatrzymaj) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime)"
+          CancelScheduledClimate:
+            data:
+              - sentences:
+                  - "(anuluj|odwołaj) [zaplanowaną|zaplanowana] (klimatyzację|klimatyzacje|klimę|klime)"
+          MediaStopMusic:
+            data:
+              - sentences:
+                  - "(wyłącz|wylacz|zatrzymaj|zapauzuj|stop) (muzykę|muzyke|spotify)"
+      '';
     in
     lib.genAttrs
       (map (name: "${hassDir}/${name}.yaml") [
@@ -1324,7 +1667,49 @@ in
       })
     // {
       "${hassDir}/custom_sentences/pl/vacuum.yaml"."L+".argument = "${vacuumCustomSentences}";
+      "${hassDir}/custom_sentences/pl/climate.yaml"."L+".argument = "${climateCustomSentences}";
     };
+
+  # Music Assistant: music server & Spotify bridge for Home Assistant, at
+  # http://music.laptop.local. Connects to Spotify with built-in PKCE OAuth
+  # (no Developer App needed), supports free-text playlist/track searches from
+  # voice commands ("włącz jazz teraz na Spotify"), streams to AirPlay speakers
+  # on the home Wi-Fi, and plays directly out of the laptop's speakers via the
+  # local Snapcast client below.
+  services.music-assistant = {
+    enable = true;
+    openFirewall = false;
+    providers = [
+      "spotify"
+      "spotify_connect"
+      "airplay"
+      "snapcast"
+      "hass_players"
+      "builtin"
+    ];
+  };
+  systemd.services.snapclient = {
+    description = "Snapcast client playing Music Assistant audio on the laptop speakers";
+    wantedBy = [ "multi-user.target" ];
+    wants = [
+      "user@1000.service"
+      "music-assistant.service"
+    ];
+    after = [
+      "user@1000.service"
+      "music-assistant.service"
+      "pawel-audio-group-refresh.service"
+    ];
+    serviceConfig = {
+      User = "pawel";
+      Group = "users";
+      SupplementaryGroups = [ "audio" ];
+      Environment = "XDG_RUNTIME_DIR=/run/user/1000";
+      ExecStart = "${pkgs.snapcast}/bin/snapclient --player pipewire --hostID laptop-speakers tcp://127.0.0.1:1704";
+      Restart = "always";
+      RestartSec = 5;
+    };
+  };
 
   # Local voice assistant for Home Assistant, running entirely on the laptop
   # with no cloud services: wyoming-klanker-wake listens for the Polish wake
@@ -1366,11 +1751,12 @@ in
         _LOGGER = logging.getLogger("wyoming-klanker-wake")
 
         WAKE_RE = re.compile(
-            r"\b(ok(ej|ey|ay|e)?|o\s*kej)\b.{0,12}\b"
-            r"(klank\w*|clank\w*|klenk\w*|klang\w*|klakier\w*|klaker\w*|kłank\w*|glank\w*|blanker\w*|planker\w*)",
+            r"(?:\b(?:ok(?:ej|ey|ay|e)?|o\s*kej|hej|hey|ej)\b.{0,12}\b"
+            r"(?:klank|clank|klenk|klang|klakier|klaker|kłank|glank|blanker|planker)\w*"
+            r"|(?:ok\w*|o\s*kej|op\w{0,3}|hej|ej)?\s*(?:klank|clank|klenk|kłank)\w*)",
             re.IGNORECASE,
         )
-        PROMPT = "Okej klanker, komputer, karta kredytowa, kawa, kuchnia."
+        PROMPT = "Okej klanker, klimatyzacja, komputer, kuchnia, salon."
         SAMPLE_RATE = 16000
         VAD_CHUNK_BYTES = 1024  # 512 samples (32 ms) at 16 kHz int16 mono
 
@@ -1654,7 +2040,7 @@ in
     model = "small-int8";
     language = "pl";
     beamSize = 2;
-    initialPrompt = "Poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, klimatyzacja, klima, chłodzenie, grzanie, stopni, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz Spotify.";
+    initialPrompt = "Okej klanker, poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, włącz klimatyzację, klimatyzacja, klima, wietrzenie, wentylacja, nawiew, chłodzenie, grzanie, osuszanie, stopni, za 5 minut, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz jazz teraz na Spotify, playlista, muzyka.";
     zeroconf = {
       enable = true;
       name = "faster-whisper";
@@ -1676,10 +2062,272 @@ in
   };
   services.wyoming.satellite = {
     enable = true;
+    # Patch WakeStreamingSatellite to (1) wait for TTS playback / Error / timeout
+    # before re-arming wake-word detection (avoiding HA's mid-pipeline cancel
+    # race and speaker self-triggers), and (2) reset the server connection if
+    # audio streaming ever stalls for >25s without a transcript.
+    package =
+      let
+        patchScript = pkgs.writeText "patch-wyoming-satellite.py" ''
+          from pathlib import Path
+
+          path = Path("wyoming_satellite/satellite.py")
+          src = path.read_text()
+
+          replacements = [
+              (
+                  "        super().__init__(settings)\n"
+                  "        self.is_streaming = False\n"
+                  "\n"
+                  "        # Timestamp in the future",
+                  "        super().__init__(settings)\n"
+                  "        self.is_streaming = False\n"
+                  "        self._streaming_started: Optional[float] = None\n"
+                  "        self._awaiting_response: bool = False\n"
+                  "        self._response_timeout_task: Optional[asyncio.Task] = None\n"
+                  "\n"
+                  "        # Timestamp in the future",
+              ),
+              (
+                  "    async def event_from_server(self, event: Event) -> None:\n"
+                  "        # Only check event types once\n"
+                  "        is_run_satellite = False\n"
+                  "        is_pause_satellite = False\n"
+                  "        is_transcript = False\n"
+                  "        is_error = False\n"
+                  "\n"
+                  "        if RunSatellite.is_type(event.type):\n"
+                  "            is_run_satellite = True\n"
+                  "            self._is_paused = False\n"
+                  "\n"
+                  "        elif PauseSatellite.is_type(event.type):\n"
+                  "            is_pause_satellite = True\n"
+                  "        elif Transcript.is_type(event.type):\n"
+                  "            is_transcript = True\n"
+                  "        elif Error.is_type(event.type):\n"
+                  "            is_error = True\n"
+                  "\n"
+                  "        if is_transcript or is_pause_satellite:\n"
+                  "            # Stop streaming before event_from_server is called because it will\n"
+                  "            # play the \"done\" WAV.\n"
+                  "            self.is_streaming = False\n"
+                  "\n"
+                  "            # Stop debug recording (stt)\n"
+                  "            if self.stt_audio_writer is not None:\n"
+                  "                self.stt_audio_writer.stop()\n"
+                  "\n"
+                  "        await super().event_from_server(event)\n"
+                  "\n"
+                  "        if is_run_satellite or is_transcript or is_error or is_pause_satellite:\n"
+                  "            # Stop streaming\n"
+                  "            self.is_streaming = False\n"
+                  "\n"
+                  "            if is_pause_satellite:\n"
+                  "                self._is_paused = True\n"
+                  "                _LOGGER.debug(\"Satellite is paused\")\n"
+                  "            else:\n"
+                  "                # Go back to wake word detection\n"
+                  "                await self.trigger_streaming_stop()\n"
+                  "\n"
+                  "                # It's possible to be paused in the middle of streaming\n"
+                  "                if not self._is_paused:\n"
+                  "                    await self._send_wake_detect()\n"
+                  "                    _LOGGER.info(\"Waiting for wake word\")\n"
+                  "\n"
+                  "                    # Start debug recording (wake)\n"
+                  "                    self._debug_recording_timestamp = time.monotonic_ns()\n"
+                  "                    if self.wake_audio_writer is not None:\n"
+                  "                        self.wake_audio_writer.start(\n"
+                  "                            timestamp=self._debug_recording_timestamp\n"
+                  "                        )\n"
+                  "\n"
+                  "    async def trigger_server_disonnected(self) -> None:\n"
+                  "        await super().trigger_server_disonnected()\n"
+                  "\n"
+                  "        self.is_streaming = False\n"
+                  "\n"
+                  "        # Stop debug recording (stt)\n"
+                  "        if self.stt_audio_writer is not None:\n"
+                  "            self.stt_audio_writer.stop()\n"
+                  "\n"
+                  "        await self.trigger_streaming_stop()\n",
+                  "    def _cancel_response_timeout(self) -> None:\n"
+                  "        task = self._response_timeout_task\n"
+                  "        self._response_timeout_task = None\n"
+                  "        if (task is not None) and (task is not asyncio.current_task()):\n"
+                  "            task.cancel()\n"
+                  "\n"
+                  "    async def _resume_wake_detect(self) -> None:\n"
+                  "        self._cancel_response_timeout()\n"
+                  "        self._awaiting_response = False\n"
+                  "        if (not self._is_paused) and (not self.is_streaming) and (self.server_id is not None):\n"
+                  "            await self._send_wake_detect()\n"
+                  "            _LOGGER.info(\"Waiting for wake word\")\n"
+                  "\n"
+                  "            # Start debug recording (wake)\n"
+                  "            self._debug_recording_timestamp = time.monotonic_ns()\n"
+                  "            if self.wake_audio_writer is not None:\n"
+                  "                self.wake_audio_writer.start(\n"
+                  "                    timestamp=self._debug_recording_timestamp\n"
+                  "                )\n"
+                  "\n"
+                  "    def _schedule_response_timeout(self, seconds: float) -> None:\n"
+                  "        self._cancel_response_timeout()\n"
+                  "\n"
+                  "        async def _timeout() -> None:\n"
+                  "            try:\n"
+                  "                await asyncio.sleep(seconds)\n"
+                  "                if self._awaiting_response:\n"
+                  "                    _LOGGER.warning(\n"
+                  "                        \"Timed out waiting %.0fs for TTS response; resuming wake word\",\n"
+                  "                        seconds,\n"
+                  "                    )\n"
+                  "                    await self._resume_wake_detect()\n"
+                  "            except asyncio.CancelledError:\n"
+                  "                pass\n"
+                  "\n"
+                  "        self._response_timeout_task = asyncio.create_task(\n"
+                  "            _timeout(), name=\"wake_response_timeout\"\n"
+                  "        )\n"
+                  "\n"
+                  "    async def trigger_played(self) -> None:\n"
+                  "        await super().trigger_played()\n"
+                  "        if self._awaiting_response:\n"
+                  "            # Let speaker echo settle before re-arming wake-word detection.\n"
+                  "            await asyncio.sleep(0.3)\n"
+                  "            if self._awaiting_response:\n"
+                  "                await self._resume_wake_detect()\n"
+                  "\n"
+                  "    async def event_from_server(self, event: Event) -> None:\n"
+                  "        # Only check event types once\n"
+                  "        is_run_satellite = False\n"
+                  "        is_pause_satellite = False\n"
+                  "        is_transcript = False\n"
+                  "        is_error = False\n"
+                  "        is_synthesize = False\n"
+                  "\n"
+                  "        if RunSatellite.is_type(event.type):\n"
+                  "            is_run_satellite = True\n"
+                  "            self._is_paused = False\n"
+                  "\n"
+                  "        elif PauseSatellite.is_type(event.type):\n"
+                  "            is_pause_satellite = True\n"
+                  "        elif Transcript.is_type(event.type):\n"
+                  "            is_transcript = True\n"
+                  "        elif Error.is_type(event.type):\n"
+                  "            is_error = True\n"
+                  "        elif Synthesize.is_type(event.type):\n"
+                  "            is_synthesize = True\n"
+                  "\n"
+                  "        if is_transcript or is_pause_satellite:\n"
+                  "            # Stop streaming before event_from_server is called because it will\n"
+                  "            # play the \"done\" WAV.\n"
+                  "            self.is_streaming = False\n"
+                  "            self._streaming_started = None\n"
+                  "\n"
+                  "            # Stop debug recording (stt)\n"
+                  "            if self.stt_audio_writer is not None:\n"
+                  "                self.stt_audio_writer.stop()\n"
+                  "\n"
+                  "        await super().event_from_server(event)\n"
+                  "\n"
+                  "        if is_synthesize and self._awaiting_response:\n"
+                  "            self._schedule_response_timeout(45.0)\n"
+                  "\n"
+                  "        if is_run_satellite or is_transcript or is_error or is_pause_satellite:\n"
+                  "            # Stop streaming\n"
+                  "            self.is_streaming = False\n"
+                  "            self._streaming_started = None\n"
+                  "\n"
+                  "            if is_pause_satellite:\n"
+                  "                self._is_paused = True\n"
+                  "                self._cancel_response_timeout()\n"
+                  "                self._awaiting_response = False\n"
+                  "                _LOGGER.debug(\"Satellite is paused\")\n"
+                  "            elif is_transcript and self.settings.snd.enabled:\n"
+                  "                await self.trigger_streaming_stop()\n"
+                  "                if not self._is_paused:\n"
+                  "                    self._awaiting_response = True\n"
+                  "                    self._schedule_response_timeout(25.0)\n"
+                  "            else:\n"
+                  "                await self.trigger_streaming_stop()\n"
+                  "                await self._resume_wake_detect()\n"
+                  "\n"
+                  "    async def trigger_server_disonnected(self) -> None:\n"
+                  "        await super().trigger_server_disonnected()\n"
+                  "\n"
+                  "        self.is_streaming = False\n"
+                  "        self._streaming_started = None\n"
+                  "        self._cancel_response_timeout()\n"
+                  "        self._awaiting_response = False\n"
+                  "\n"
+                  "        # Stop debug recording (stt)\n"
+                  "        if self.stt_audio_writer is not None:\n"
+                  "            self.stt_audio_writer.stop()\n"
+                  "\n"
+                  "        await self.trigger_streaming_stop()\n",
+              ),
+              (
+                  "        if self.is_streaming:\n"
+                  "            # Forward to server\n"
+                  "            await self.event_to_server(event)\n"
+                  "        else:\n"
+                  "            # Forward to wake word service\n"
+                  "            await self.event_to_wake(event)\n",
+                  "        if self.is_streaming:\n"
+                  "            if (self._streaming_started is not None) and (\n"
+                  "                (time.monotonic() - self._streaming_started) > 25.0\n"
+                  "            ):\n"
+                  "                _LOGGER.warning(\n"
+                  "                    \"Streaming timed out after 25s without transcript; resetting server connection\"\n"
+                  "                )\n"
+                  "                self.is_streaming = False\n"
+                  "                self._streaming_started = None\n"
+                  "                writer = self._writer\n"
+                  "                await self.clear_server()\n"
+                  "                if writer is not None:\n"
+                  "                    writer.close()\n"
+                  "                return\n"
+                  "            # Forward to server\n"
+                  "            await self.event_to_server(event)\n"
+                  "        elif not self._awaiting_response:\n"
+                  "            # Forward to wake word service\n"
+                  "            await self.event_to_wake(event)\n",
+              ),
+              (
+                  "        if self.is_streaming or (self.server_id is None):\n"
+                  "            # Not detecting or no server connected\n"
+                  "            return\n",
+                  "        if self.is_streaming or self._awaiting_response or (self.server_id is None):\n"
+                  "            # Not detecting or no server connected\n"
+                  "            return\n",
+              ),
+              (
+                  "            self.is_streaming = True\n"
+                  "            _LOGGER.debug(\"Streaming audio\")\n",
+                  "            self.is_streaming = True\n"
+                  "            self._streaming_started = time.monotonic()\n"
+                  "            _LOGGER.debug(\"Streaming audio\")\n",
+              ),
+          ]
+
+          for old_text, new_text in replacements:
+              assert old_text in src, f"Patch anchor not found: {old_text[:80]!r}"
+              src = src.replace(old_text, new_text, 1)
+
+          path.write_text(src)
+        '';
+      in
+      pkgs.wyoming-satellite.overridePythonAttrs (old: {
+        postPatch = (old.postPatch or "") + ''
+          python3 ${patchScript}
+        '';
+      });
     user = "pawel";
     group = "users";
     name = "Laptop";
     uri = "tcp://127.0.0.1:10700";
+    vad.enable = false;
     microphone = {
       # The laptop's built-in DMIC is quiet from across the room; boost gain
       # and keep noise suppression gentle so far-field speech stays crisp.
