@@ -918,14 +918,14 @@ in
               - sentences:
                   - "(zacznij|zacząć) (odkurzać|sprzątać) [w|na] {area}"
                   - "(odkurzaj|sprzątaj) [w|na] {area}"
-                  - "(odkurz|posprzątaj|sprzątnij|wyczyść) {area}"
+                  - "(odkurz|odkóż|posprzątaj|sprzątnij|wyczyść) {area}"
                   - "(włącz|uruchom|puść|wyślij) odkurzacz (w|na|do) {area}"
                   - "odkurzacz (w|na|do) {area}"
           VacuumStartAll:
             data:
               - sentences:
                   - "(zacznij|zacząć) (odkurzać|sprzątać)"
-                  - "(odkurz|posprzątaj) [całe mieszkanie|cały dom|wszędzie]"
+                  - "(odkurz|odkóż|posprzątaj) [całe mieszkanie|cały dom|wszędzie]"
                   - "(włącz|uruchom|puść) odkurzacz"
                   - "(wznów|kontynuuj) (odkurzanie|sprzątanie)"
           VacuumPause:
@@ -936,9 +936,9 @@ in
           VacuumReturnToBase:
             data:
               - sentences:
-                  - "(wróć|wracaj|zawróć) (do bazy|do stacji)"
+                  - "(wróć|wróci|wracaj|zawróć) (do bazy|do stacji)"
                   - "(odeślij|wyślij) odkurzacz (do bazy|do stacji)"
-                  - "odkurzacz (wróć|wracaj|do bazy|do stacji)"
+                  - "odkurzacz (wróć|wróci|wracaj|do bazy|do stacji)"
                   - "(zakończ|skończ) (odkurzanie|sprzątanie)"
       '';
     in
@@ -991,14 +991,15 @@ in
     sttLibrary = "faster-whisper";
     model = "small-int8";
     language = "pl";
-    beamSize = 5;
+    beamSize = 2;
+    initialPrompt = "Odkurz, zacznij odkurzać, posprzątaj, zatrzymaj odkurzacz, wróć do bazy.";
     zeroconf = {
       enable = true;
       name = "faster-whisper";
     };
     extraArgs = [
       "--cpu-threads"
-      "4"
+      "6"
       "--vad-filter"
     ];
   };
