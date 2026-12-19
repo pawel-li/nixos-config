@@ -205,6 +205,7 @@ in
         8123 # Home Assistant
         8095 # Music Assistant web UI
         8097 # Music Assistant audio stream server
+        8927 # Music Assistant Sendspin
         7000 # Music Assistant AirPlay
         1704 # Snapcast audio stream (Music Assistant)
         1780 # Snapcast web/HTTP RPC (Music Assistant)
@@ -214,7 +215,19 @@ in
         1900 # Jellyfin, for TVs and players that look for media servers
         7359 # Jellyfin, for its apps to find it
       ];
-      portList = ports: lib.concatMapStringsSep "," toString ports;
+      # iptables' multiport module takes at most 15 ports per rule.
+      chunkPorts =
+        ports:
+        if ports == [ ] then
+          [ ]
+        else
+          [ (lib.take 15 ports) ] ++ chunkPorts (lib.drop 15 ports);
+      multiportRules =
+        proto: ports:
+        lib.concatMapStringsSep "\n" (
+          chunk:
+          "iptables -w -A nixos-fw -i wl+ -p ${proto} -m multiport --dports ${lib.concatMapStringsSep "," toString chunk} -j nixos-fw-accept"
+        ) (chunkPorts ports);
     in
     # wl+ is any Wi-Fi interface. A service's openFirewall = true would open
     # its port on every network instead, so the services here leave it off.
@@ -227,8 +240,8 @@ in
     # remembers Nibomo's old HTTP/3 offer (see nginx below) goes back to
     # HTTPS over TCP straight away rather than waiting for it to time out.
     ''
-      iptables -w -A nixos-fw -i wl+ -p tcp -m multiport --dports ${portList wifiTcpPorts} -j nixos-fw-accept
-      iptables -w -A nixos-fw -i wl+ -p udp -m multiport --dports ${portList wifiUdpPorts} -j nixos-fw-accept
+      ${multiportRules "tcp" wifiTcpPorts}
+      ${multiportRules "udp" wifiUdpPorts}
       # Gree AC discovery broadcasts to 255.255.255.255:7000; conntrack does not
       # match unicast replies from source port 7000 to a broadcast packet.
       iptables -w -A nixos-fw -i wl+ -p udp --sport 7000 -j nixos-fw-accept
@@ -1684,6 +1697,7 @@ in
       "spotify_connect"
       "airplay"
       "snapcast"
+      "sendspin"
       "hass_players"
       "builtin"
     ];
