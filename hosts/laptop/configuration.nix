@@ -894,8 +894,9 @@ in
       "mcp_server"
       # Local voice assistant (Whisper STT, Piper TTS, laptop microphone satellite)
       "wyoming"
-      # Local LLM conversation agent for compound / delayed / multi-action commands
+      # Local LLM conversation agent (fallback) and Google Gemini cloud agent
       "ollama"
+      "google_generative_ai_conversation"
       # Spotify / Music Assistant playback control
       "spotify"
       "music_assistant"
@@ -948,6 +949,17 @@ in
                   "przedpokoj"
                   "sypialnia"
                 ];
+                segment_map = {
+                  moj_pokoj = [ "5" ];
+                  kuchnia = [ "3" ];
+                  lazienka = [ "1" ];
+                  salon = [ "6" ];
+                  przedpokoj = [
+                    "2"
+                    "0"
+                  ];
+                  sypialnia = [ "4" ];
+                };
                 room_map = {
                   moj_pokoj = "moj_pokoj";
                   "mój pokój" = "moj_pokoj";
@@ -1026,6 +1038,21 @@ in
               };
             }
             {
+              variables = {
+                target_segments = ''
+                  {% set ns = namespace(segs=[]) %}
+                  {% for area in target_areas %}
+                    {% for seg in segment_map.get(area, []) %}
+                      {% if seg not in ns.segs %}
+                        {% set ns.segs = ns.segs + [seg] %}
+                      {% endif %}
+                    {% endfor %}
+                  {% endfor %}
+                  {{ ns.segs }}
+                '';
+              };
+            }
+            {
               action = "select.select_option";
               target.entity_id = "select.zgredek_work_mode";
               data.option = "{{ 'vacuum' if use_vac_only else 'vacuum_and_mop' }}";
@@ -1051,14 +1078,25 @@ in
                   "if" = [
                     {
                       condition = "template";
-                      value_template = "{{ target_areas | length > 0 }}";
+                      value_template = "{{ target_segments | length > 0 }}";
                     }
                   ];
                   "then" = [
                     {
-                      action = "vacuum.clean_area";
+                      # DEEBOT T80 OMNI rejects HA's vacuum.clean_area (spotArea)
+                      # with code 20011 ("unknown type"); clean_V2 + freeClean works.
+                      action = "vacuum.send_command";
                       target.entity_id = "vacuum.zgredek";
-                      data.cleaning_area_id = "{{ target_areas }}";
+                      data = {
+                        command = "clean_V2";
+                        params = {
+                          act = "start";
+                          content = {
+                            type = "freeClean";
+                            value = "1,{{ target_segments | join(',') }}";
+                          };
+                        };
+                      };
                     }
                   ];
                 }
@@ -1785,9 +1823,9 @@ in
         _LOGGER = logging.getLogger("wyoming-klanker-wake")
 
         WAKE_RE = re.compile(
-            r"(?:\b(?:ok(?:ej|ey|ay|e)?|o\s*kej|hej|hey|ej)\b.{0,12}\b"
-            r"(?:klank|clank|klenk|klang|klakier|klaker|kłank|glank|blanker|planker)\w*"
-            r"|(?:ok\w*|o\s*kej|op\w{0,3}|hej|ej)?\s*(?:klank|clank|klenk|kłank)\w*)",
+            r"(?:\b(?:ok(?:ej|ey|ay|aj|e)?|o\s*k[ae]j|hej|hey|ej)\b.{0,12}\b"
+            r"(?:klank|clank|klenk|klang|klakier|klaker|kłank|krank|glank|blanker|planker)\w*"
+            r"|(?:ok\w*|o\s*k[ae]j|op\w{0,3}|hej|ej)?\s*(?:klank|clank|klenk|kłank|krank)\w*)",
             re.IGNORECASE,
         )
         PROMPT = "Okej klanker, klimatyzacja, komputer, kuchnia, salon."
