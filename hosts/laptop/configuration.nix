@@ -1415,7 +1415,7 @@ in
         };
         odtworz_spotify = {
           alias = "Odtwórz Spotify";
-          description = "Włącza muzykę, playlistę, wykonawcę lub gatunek na Spotify przez Music Assistant (np. jazz, rock, chill). Użyj tego skryptu zawsze, gdy użytkownik prosi o włączenie muzyki lub playlisty na Spotify.";
+          description = "Włącza muzykę, playlistę, wykonawcę lub gatunek na Spotify przez Music Assistant (np. jazz, rock, chill) na wybranym urządzeniu (domyślnie laptop; obsługuje też mac, telewizor/tv, iphone). Użyj tego skryptu zawsze, gdy użytkownik prosi o włączenie muzyki lub playlisty.";
           fields = {
             query = {
               name = "Muzyka lub playlista";
@@ -1429,20 +1429,31 @@ in
               default = "playlist";
               selector.text = { };
             };
+            target_device = {
+              name = "Urządzenie docelowe";
+              description = "Gdzie grać muzykę: laptop (domyślnie), mac (lub komputer), telewizor (lub tv), iphone (lub telefon).";
+              default = "laptop";
+              selector.text = { };
+            };
           };
           sequence = [
             {
               variables = {
                 clean_query = ''
                   {% set q = (query | default("") | string | trim) %}
-                  {% set cleaned = q | regex_replace("(?i)\\b(na\\s+spotify|w\\s+spotify|spotify|playlist[aęey]|teraz|od\\s+razu|muzyk[aęei])\\b", "") | regex_replace("\\s+", " ") | trim %}
+                  {% set cleaned = q
+                    | regex_replace("(?i)\\b(na\\s+spotify|w\\s+spotify|spotify|playlist[aęey]|teraz|od\\s+razu|muzyk[aęei]|na\\s+macu|na\\s+maku|na\\s+macbooku|na\\s+komputerze|na\\s+telewizorze|na\\s+tv|na\\s+philipsie|na\\s+laptopie|na\\s+iphonie|na\\s+ajfonie|na\\s+telefonie)\\b", "")
+                    | regex_replace("\\s+", " ") | trim %}
                   {{ cleaned if (cleaned | length > 0) else q }}
                 '';
                 raw_type = "{{ media_type | default('playlist') | string | trim | lower }}";
-                ma_players = ''
-                  {% set all_ma = states.media_player | selectattr("attributes.mass_player_type", "defined") | rejectattr("state", "in", ["unavailable", "unknown"]) | map(attribute="entity_id") | list %}
-                  {% set laptop_ma = all_ma | select("search", "laptop") | list %}
-                  {{ laptop_ma if (laptop_ma | length > 0) else all_ma }}
+                raw_device = "{{ target_device | default('laptop') | string | trim | lower }}";
+                all_ma = ''
+                  {{ states.media_player
+                    | selectattr("attributes.mass_player_type", "defined")
+                    | rejectattr("state", "in", ["unavailable", "unknown"])
+                    | map(attribute="entity_id")
+                    | list }}
                 '';
                 spotify_players = "{{ states.media_player | selectattr('entity_id', 'match', '^media_player\\.spotify') | rejectattr('state', 'in', ['unavailable', 'unknown']) | map(attribute='entity_id') | list }}";
               };
@@ -1450,19 +1461,66 @@ in
             {
               variables = {
                 clean_type = "{{ raw_type if raw_type in ['playlist', 'track', 'artist', 'album', 'radio', 'podcast', 'audiobook'] else 'playlist' }}";
+                wanted_device = ''
+                  {% if raw_device is search('tv|telewiz|philips|oled') %}
+                    tv
+                  {% elif raw_device is search('mac|mak|komputer') %}
+                    mac
+                  {% elif raw_device is search('iphone|ajfon|telefon') %}
+                    iphone
+                  {% else %}
+                    laptop
+                  {% endif %}
+                '';
+              };
+            }
+            {
+              variables = {
+                selected_ma = ''
+                  {% set d = wanted_device | trim %}
+                  {% if d == 'tv' %}
+                    {{ all_ma | select('search', '(?i)(oled|philips|tv|65oled|cast)') | list }}
+                  {% elif d == 'mac' %}
+                    {% set airplay_mac = all_ma | select('search', '(?i)(mac_mini|macbook|imac|airplay)') | list %}
+                    {% set web_mac = all_ma | select('search', '(?i)(mac|chrome)') | list %}
+                    {{ airplay_mac if (airplay_mac | length > 0) else web_mac }}
+                  {% elif d == 'iphone' %}
+                    {{ [] }}
+                  {% else %}
+                    {% set laptop_ma = all_ma | select('search', '(?i)laptop') | list %}
+                    {{ laptop_ma if (laptop_ma | length > 0) else all_ma }}
+                  {% endif %}
+                '';
+                selected_spotify_source = ''
+                  {% set d = wanted_device | trim %}
+                  {% if spotify_players | length > 0 %}
+                    {% set sources = state_attr(spotify_players[0], 'source_list') or [] %}
+                    {% if d == 'iphone' %}
+                      {{ sources | select('search', '(?i)iphone') | list }}
+                    {% elif d == 'mac' %}
+                      {{ sources | select('search', '(?i)mac') | list }}
+                    {% elif d == 'tv' %}
+                      {{ sources | select('search', '(?i)(oled|philips|tv)') | list }}
+                    {% else %}
+                      {{ [] }}
+                    {% endif %}
+                  {% else %}
+                    {{ [] }}
+                  {% endif %}
+                '';
               };
             }
             {
               "if" = [
                 {
                   condition = "template";
-                  value_template = "{{ ma_players | length > 0 }}";
+                  value_template = "{{ selected_ma | length > 0 }}";
                 }
               ];
               "then" = [
                 {
                   action = "music_assistant.play_media";
-                  target.entity_id = "{{ ma_players[0] }}";
+                  target.entity_id = "{{ selected_ma[0] }}";
                   data = {
                     media_id = "{{ clean_query }}";
                     media_type = "{{ clean_type }}";
@@ -1473,7 +1531,8 @@ in
                 {
                   variables.result = {
                     ok = true;
-                    player = "{{ ma_players[0] }}";
+                    player = "{{ selected_ma[0] }}";
+                    device = "{{ wanted_device | trim }}";
                     query = "{{ clean_query }}";
                     media_type = "{{ clean_type }}";
                   };
@@ -1488,10 +1547,15 @@ in
                   "if" = [
                     {
                       condition = "template";
-                      value_template = "{{ spotify_players | length > 0 }}";
+                      value_template = "{{ (spotify_players | length > 0) and (selected_spotify_source | length > 0) }}";
                     }
                   ];
                   "then" = [
+                    {
+                      action = "media_player.select_source";
+                      target.entity_id = "{{ spotify_players[0] }}";
+                      data.source = "{{ selected_spotify_source[0] }}";
+                    }
                     {
                       action = "media_player.play_media";
                       target.entity_id = "{{ spotify_players[0] }}";
@@ -1500,16 +1564,41 @@ in
                         media_content_id = "{{ clean_query }}";
                       };
                     }
+                    {
+                      variables.result = {
+                        ok = true;
+                        player = "{{ spotify_players[0] }}";
+                        source = "{{ selected_spotify_source[0] }}";
+                        query = "{{ clean_query }}";
+                      };
+                    }
+                    {
+                      stop = "";
+                      response_variable = "result";
+                    }
                   ];
                   "else" = [
                     {
                       variables.result = {
                         ok = false;
-                        message = "Spotify nie jest jeszcze połączone w Music Assistant (http://music.laptop.local) ani w Home Assistant.";
+                        device = "{{ wanted_device | trim }}";
+                        available_players = "{{ all_ma }}";
+                        message = ''
+                          {% set d = wanted_device | trim %}
+                          {% if d == 'iphone' %}
+                            Nie widzę aktywnego Spotify Connect na iPhonie. Otwórz Spotify na iPhonie (i dodaj integrację Spotify w Home Assistant) albo poproś o odtwarzanie na laptopie, Macu lub telewizorze.
+                          {% elif d == 'mac' %}
+                            Nie widzę teraz odtwarzacza Mac w Music Assistant. Włącz na Macu Odbiornik AirPlay w Ustawieniach systemowych albo otwórz kartę http://music.laptop.local.
+                          {% elif d == 'tv' %}
+                            Nie widzę teraz telewizora w Music Assistant. Upewnij się, że telewizor Philips jest włączony i w tej samej sieci Wi-Fi.
+                          {% else %}
+                            Music Assistant nie jest jeszcze dodane w Home Assistant (http://homeassistant.laptop.local/config/integrations/dashboard).
+                          {% endif %}
+                        '';
                       };
                     }
                     {
-                      stop = "Spotify nie jest jeszcze skonfigurowane";
+                      stop = "Wybrany odtwarzacz nie jest dostępny";
                       response_variable = "result";
                     }
                   ];
@@ -1518,26 +1607,254 @@ in
             }
           ];
         };
-        zatrzymaj_muzyke = {
-          alias = "Zatrzymaj muzykę";
-          description = "Pauzuje lub zatrzymuje odtwarzaną muzykę na Spotify / Music Assistant.";
+        steruj_muzyka = {
+          alias = "Steruj muzyką";
+          description = "Steruje aktualnym odtwarzaniem muzyki: następna piosenka (next), poprzednia piosenka (previous), pauza (pause), wznów (play), głośniej (volume_up), ciszej (volume_down), konkretna głośność (volume_set + volume_percent), wycisz (mute), odcisz (unmute).";
+          fields = {
+            command = {
+              name = "Komenda";
+              description = "Jedna z: next, previous, pause, play, volume_up, volume_down, volume_set, mute, unmute.";
+              required = true;
+              selector.text = { };
+            };
+            target_device = {
+              name = "Urządzenie (opcjonalnie)";
+              description = "Opcjonalne urządzenie: laptop, mac, telewizor, iphone. Jeśli puste, steruje aktualnie grającym odtwarzaczem.";
+              default = "";
+              selector.text = { };
+            };
+            volume_percent = {
+              name = "Głośność w procentach (0-100)";
+              description = "Tylko dla command=volume_set (np. 40).";
+              default = 50;
+              selector.number = {
+                min = 0;
+                max = 100;
+              };
+            };
+          };
           sequence = [
             {
-              variables.active_players = "{{ states.media_player | selectattr('state', 'eq', 'playing') | map(attribute='entity_id') | list }}";
+              variables = {
+                cmd = "{{ command | default('') | string | trim | lower }}";
+                raw_device = "{{ target_device | default('') | string | trim | lower }}";
+                all_ma = ''
+                  {{ states.media_player
+                    | selectattr("attributes.mass_player_type", "defined")
+                    | rejectattr("state", "in", ["unavailable", "unknown"])
+                    | map(attribute="entity_id")
+                    | list }}
+                '';
+                playing_players = "{{ states.media_player | selectattr('state', 'eq', 'playing') | map(attribute='entity_id') | list }}";
+                paused_players = "{{ states.media_player | selectattr('state', 'eq', 'paused') | map(attribute='entity_id') | list }}";
+              };
+            }
+            {
+              variables = {
+                target_players = ''
+                  {% if raw_device is search('tv|telewiz|philips|oled') %}
+                    {{ all_ma | select('search', '(?i)(oled|philips|tv|65oled|cast)') | list }}
+                  {% elif raw_device is search('mac|mak|komputer') %}
+                    {% set airplay_mac = all_ma | select('search', '(?i)(mac_mini|macbook|imac|airplay)') | list %}
+                    {% set web_mac = all_ma | select('search', '(?i)(mac|chrome)') | list %}
+                    {{ airplay_mac if (airplay_mac | length > 0) else web_mac }}
+                  {% elif raw_device is search('laptop') %}
+                    {{ all_ma | select('search', '(?i)laptop') | list }}
+                  {% elif cmd in ['play', 'resume'] %}
+                    {% if paused_players | length > 0 %}
+                      {{ paused_players }}
+                    {% elif playing_players | length > 0 %}
+                      {{ playing_players }}
+                    {% else %}
+                      {% set laptop_ma = all_ma | select('search', '(?i)laptop') | list %}
+                      {{ laptop_ma if (laptop_ma | length > 0) else all_ma[:1] }}
+                    {% endif %}
+                  {% else %}
+                    {% if playing_players | length > 0 %}
+                      {{ playing_players }}
+                    {% elif paused_players | length > 0 %}
+                      {{ paused_players }}
+                    {% else %}
+                      {% set laptop_ma = all_ma | select('search', '(?i)laptop') | list %}
+                      {{ laptop_ma if (laptop_ma | length > 0) else all_ma[:1] }}
+                    {% endif %}
+                  {% endif %}
+                '';
+              };
             }
             {
               "if" = [
                 {
                   condition = "template";
-                  value_template = "{{ active_players | length > 0 }}";
+                  value_template = "{{ target_players | length == 0 }}";
                 }
               ];
               "then" = [
                 {
-                  action = "media_player.media_pause";
-                  target.entity_id = "{{ active_players }}";
+                  variables.result = {
+                    ok = false;
+                    message = "Nie znaleziono aktywnego odtwarzacza muzyki w Home Assistant.";
+                  };
+                }
+                {
+                  stop = "Brak odtwarzacza";
+                  response_variable = "result";
                 }
               ];
+            }
+            {
+              choose = [
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd in ['next', 'skip', 'nastepna', 'następna'] }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.media_next_track";
+                      target.entity_id = "{{ target_players }}";
+                    }
+                  ];
+                }
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd in ['previous', 'prev', 'back', 'poprzednia'] }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.media_previous_track";
+                      target.entity_id = "{{ target_players }}";
+                    }
+                  ];
+                }
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd in ['pause', 'stop', 'pauza'] }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.media_pause";
+                      target.entity_id = "{{ target_players }}";
+                    }
+                  ];
+                }
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd in ['play', 'resume', 'wznow', 'wznów'] }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.media_play";
+                      target.entity_id = "{{ target_players }}";
+                    }
+                  ];
+                }
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd in ['volume_up', 'louder', 'glosniej', 'głośniej'] }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.volume_up";
+                      target.entity_id = "{{ target_players }}";
+                    }
+                  ];
+                }
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd in ['volume_down', 'quieter', 'ciszej'] }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.volume_down";
+                      target.entity_id = "{{ target_players }}";
+                    }
+                  ];
+                }
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd == 'volume_set' }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.volume_set";
+                      target.entity_id = "{{ target_players }}";
+                      data.volume_level = "{{ ([0, [100, volume_percent | float(50)] | min] | max) / 100.0 }}";
+                    }
+                  ];
+                }
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd == 'mute' }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.volume_mute";
+                      target.entity_id = "{{ target_players }}";
+                      data.is_volume_muted = true;
+                    }
+                  ];
+                }
+                {
+                  conditions = [
+                    {
+                      condition = "template";
+                      value_template = "{{ cmd == 'unmute' }}";
+                    }
+                  ];
+                  sequence = [
+                    {
+                      action = "media_player.volume_mute";
+                      target.entity_id = "{{ target_players }}";
+                      data.is_volume_muted = false;
+                    }
+                  ];
+                }
+              ];
+            }
+            {
+              variables.result = {
+                ok = true;
+                command = "{{ cmd }}";
+                players = "{{ target_players }}";
+              };
+            }
+            {
+              stop = "";
+              response_variable = "result";
+            }
+          ];
+        };
+        zatrzymaj_muzyke = {
+          alias = "Zatrzymaj muzykę";
+          description = "Pauzuje lub zatrzymuje odtwarzaną muzykę na Spotify / Music Assistant.";
+          sequence = [
+            {
+              action = "script.steruj_muzyka";
+              data.command = "pause";
             }
           ];
         };
@@ -1694,7 +2011,57 @@ in
         MediaStopMusic = {
           speech.text = "Zatrzymuję muzykę";
           action = {
-            action = "script.zatrzymaj_muzyke";
+            action = "script.steruj_muzyka";
+            data.command = "pause";
+          };
+        };
+        MusicNext = {
+          speech.text = "Następny utwór";
+          action = {
+            action = "script.steruj_muzyka";
+            data.command = "next";
+          };
+        };
+        MusicPrevious = {
+          speech.text = "Poprzedni utwór";
+          action = {
+            action = "script.steruj_muzyka";
+            data.command = "previous";
+          };
+        };
+        MusicResume = {
+          speech.text = "Wznawiam muzykę";
+          action = {
+            action = "script.steruj_muzyka";
+            data.command = "play";
+          };
+        };
+        MusicVolumeUp = {
+          speech.text = "Podgłaśniam";
+          action = {
+            action = "script.steruj_muzyka";
+            data.command = "volume_up";
+          };
+        };
+        MusicVolumeDown = {
+          speech.text = "Ściszam";
+          action = {
+            action = "script.steruj_muzyka";
+            data.command = "volume_down";
+          };
+        };
+        MusicMute = {
+          speech.text = "Wyciszam muzykę";
+          action = {
+            action = "script.steruj_muzyka";
+            data.command = "mute";
+          };
+        };
+        MusicUnmute = {
+          speech.text = "Odciszam muzykę";
+          action = {
+            action = "script.steruj_muzyka";
+            data.command = "unmute";
           };
         };
       };
@@ -1800,6 +2167,44 @@ in
             data:
               - sentences:
                   - "(wyłącz|wylacz|zatrzymaj|zapauzuj|stop) (muzykę|muzyke|spotify)"
+                  - "(pauza|zapauzuj)"
+      '';
+      musicCustomSentences = pkgs.writeText "ha-custom-sentences-pl-music.yaml" ''
+        language: "pl"
+        intents:
+          MusicNext:
+            data:
+              - sentences:
+                  - "(następna|nastepna|kolejna) piosenka"
+                  - "(następny|nastepny|kolejny) (utwór|utwor|kawałek|kawalek)"
+                  - "(pomiń|pomin|przełącz|przelacz) [tę|te|tą|ta] (piosenkę|piosenke|utwór|utwor|kawałek|kawalek)"
+                  - "(pomiń|pomin|skip)"
+          MusicPrevious:
+            data:
+              - sentences:
+                  - "(poprzednia|poprzednią) piosenka"
+                  - "(poprzedni) (utwór|utwor|kawałek|kawalek)"
+                  - "(cofnij|wróć do poprzedniej|wroc do poprzedniej) (piosenkę|piosenke|piosenki|utwór|utwor|kawałek|kawalek)"
+          MusicResume:
+            data:
+              - sentences:
+                  - "(wznów|wznow|odtwarzaj dalej|graj dalej|puść dalej|pusc dalej) [muzykę|muzyke|spotify|odtwarzanie]"
+          MusicVolumeUp:
+            data:
+              - sentences:
+                  - "[zrób|zrob|trochę|troche] (głośniej|glosniej|podgłośnij|podglosnij|podgłoś|podglos) [muzykę|muzyke]"
+          MusicVolumeDown:
+            data:
+              - sentences:
+                  - "[zrób|zrob|trochę|troche] (ciszej|ścisz|scisz|przycisz) [muzykę|muzyke]"
+          MusicMute:
+            data:
+              - sentences:
+                  - "(wycisz) [muzykę|muzyke]"
+          MusicUnmute:
+            data:
+              - sentences:
+                  - "(odcisz) [muzykę|muzyke]"
       '';
     in
     lib.genAttrs
@@ -1830,6 +2235,7 @@ in
     // {
       "${hassDir}/custom_sentences/pl/vacuum.yaml"."L+".argument = "${vacuumCustomSentences}";
       "${hassDir}/custom_sentences/pl/climate.yaml"."L+".argument = "${climateCustomSentences}";
+      "${hassDir}/custom_sentences/pl/music.yaml"."L+".argument = "${musicCustomSentences}";
     };
 
   # Music Assistant: music server & Spotify bridge for Home Assistant, at
@@ -1860,6 +2266,19 @@ in
           )
           assert target in src, "Spotify helpers.py patch anchor not found"
           p.write_text(src.replace(target, replacement, 1))
+
+          # Avoid aiohttp "Can not decode content-encoding: zstd" on Spotify API sync
+          p2 = Path("music_assistant/providers/spotify/provider.py")
+          src2 = p2.read_text()
+          target2 = '        headers = {"Authorization": f"Bearer {auth_info[\'access_token\']}"}'
+          replacement2 = (
+              '        headers = {\n'
+              '            "Authorization": f"Bearer {auth_info[\'access_token\']}",\n'
+              '            "Accept-Encoding": "gzip, deflate",\n'
+              '        }'
+          )
+          assert target2 in src2, "Spotify provider.py patch anchor not found"
+          p2.write_text(src2.replace(target2, replacement2, 1))
           PY
         '';
       })
@@ -1869,6 +2288,7 @@ in
       "spotify"
       "spotify_connect"
       "airplay"
+      "chromecast"
       "snapcast"
       "sendspin"
       "hass_players"
@@ -2227,7 +2647,7 @@ in
     model = "small-int8";
     language = "pl";
     beamSize = 2;
-    initialPrompt = "Hej Bob, poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, włącz klimatyzację, klimatyzacja, klima, wietrzenie, wentylacja, nawiew, chłodzenie, grzanie, osuszanie, stopni, za 5 minut, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz jazz teraz na Spotify, playlista, muzyka.";
+    initialPrompt = "Hej Bob, poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, włącz klimatyzację, klimatyzacja, klima, wietrzenie, wentylacja, nawiew, chłodzenie, grzanie, osuszanie, stopni, za 5 minut, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz jazz na Spotify, następna piosenka, poprzednia piosenka, głośniej, ciszej, pauza, wznów muzykę, na Macu, na telewizorze, na iPhonie, na laptopie, playlista, muzyka.";
     zeroconf = {
       enable = true;
       name = "faster-whisper";
