@@ -1840,6 +1840,30 @@ in
   # local Snapcast client below.
   services.music-assistant = {
     enable = true;
+    # Backport upstream Music Assistant fix: Spotify's /api/token refresh
+    # endpoint omits "refresh_token" when the existing token is not rotated,
+    # causing provider save/login in 2.8.7 to raise KeyError('refresh_token').
+    package = lib.makeOverridable (
+      args:
+      (pkgs.music-assistant.override args).overridePythonAttrs (old: {
+        doCheck = false;
+        postPatch = (old.postPatch or "") + ''
+          python3 - << 'PY'
+          from pathlib import Path
+          p = Path("music_assistant/providers/spotify/helpers.py")
+          src = p.read_text()
+          target = '            auth_info["expires_at"] = int(auth_info["expires_in"] + time.time())\n            return auth_info'
+          replacement = (
+              '            auth_info["expires_at"] = int(auth_info["expires_in"] + time.time())\n'
+              '            auth_info.setdefault("refresh_token", refresh_token)\n'
+              '            return auth_info'
+          )
+          assert target in src, "Spotify helpers.py patch anchor not found"
+          p.write_text(src.replace(target, replacement, 1))
+          PY
+        '';
+      })
+    ) { };
     openFirewall = false;
     providers = [
       "spotify"
