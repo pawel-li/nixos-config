@@ -987,6 +987,10 @@ in
                   "pokoj kota" = "sypialnia";
                 };
                 use_vac_only = "{{ without_mop | default(false) | bool(false) }}";
+              };
+            }
+            {
+              variables = {
                 included_ids = ''
                   {% set raw = rooms if (rooms is iterable and rooms is not string) else (rooms | default("") | string).split(",") %}
                   {% set ns = namespace(ids=[]) %}
@@ -1013,6 +1017,10 @@ in
                   {% endfor %}
                   {{ ns.ids }}
                 '';
+              };
+            }
+            {
+              variables = {
                 clean_whole_home = "{{ (included_ids | length == 0) and (excluded_ids | length == 0) }}";
                 target_areas = "{{ (included_ids if (included_ids | length > 0) else all_rooms) | reject('in', excluded_ids) | list }}";
               };
@@ -1188,11 +1196,15 @@ in
                   high = "high";
                 };
                 raw_mode = "{{ mode | default('auto') | string | trim | lower }}";
-                hvac_mode = "{{ mode_map[raw_mode] if raw_mode in mode_map else (raw_mode if raw_mode in ['auto', 'cool', 'dry', 'fan_only', 'heat', 'off'] else 'auto') }}";
                 raw_fan = "{{ fan_mode | default('') | string | trim | lower }}";
-                mapped_fan = "{{ fan_map[raw_fan] if raw_fan in fan_map else '' }}";
                 temp_num = "{{ temperature | default(0) | float(0) }}";
                 target_climates = "{{ [entity_id | string | trim] if (entity_id | default('') | string | trim | length > 0 and states(entity_id | string | trim) not in ['unknown', 'unavailable']) else (states.climate | map(attribute='entity_id') | list) }}";
+              };
+            }
+            {
+              variables = {
+                hvac_mode = "{{ mode_map[raw_mode] if raw_mode in mode_map else (raw_mode if raw_mode in ['auto', 'cool', 'dry', 'fan_only', 'heat', 'off'] else 'auto') }}";
+                mapped_fan = "{{ fan_map[raw_fan] if raw_fan in fan_map else '' }}";
               };
             }
             {
@@ -1329,9 +1341,17 @@ in
                   {{ cleaned if (cleaned | length > 0) else q }}
                 '';
                 raw_type = "{{ media_type | default('playlist') | string | trim | lower }}";
-                clean_type = "{{ raw_type if raw_type in ['playlist', 'track', 'artist', 'album', 'radio', 'podcast', 'audiobook'] else 'playlist' }}";
-                ma_players = "{{ states.media_player | selectattr('attributes.mass_player_type', 'defined') | rejectattr('state', 'in', ['unavailable', 'unknown']) | map(attribute='entity_id') | list }}";
+                ma_players = ''
+                  {% set all_ma = states.media_player | selectattr("attributes.mass_player_type", "defined") | rejectattr("state", "in", ["unavailable", "unknown"]) | map(attribute="entity_id") | list %}
+                  {% set laptop_ma = all_ma | select("search", "laptop") | list %}
+                  {{ laptop_ma if (laptop_ma | length > 0) else all_ma }}
+                '';
                 spotify_players = "{{ states.media_player | selectattr('entity_id', 'match', '^media_player\\.spotify') | rejectattr('state', 'in', ['unavailable', 'unknown']) | map(attribute='entity_id') | list }}";
+              };
+            }
+            {
+              variables = {
+                clean_type = "{{ raw_type if raw_type in ['playlist', 'track', 'artist', 'album', 'radio', 'podcast', 'audiobook'] else 'playlist' }}";
               };
             }
             {
