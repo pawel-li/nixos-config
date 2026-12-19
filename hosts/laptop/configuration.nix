@@ -140,7 +140,11 @@ in
   users.users.pawel = {
     isNormalUser = true;
     description = "Pawel";
-    extraGroups = [ "wheel" "networkmanager" ];
+    # audio + linger keep pawel's PipeWire session running from boot even when
+    # nobody is logged into GNOME, so the local voice assistant always has the
+    # laptop's microphone and speakers and mixes cleanly with GNOME audio.
+    extraGroups = [ "wheel" "networkmanager" "audio" ];
+    linger = true;
     # The Mac's key, for `ssh pawel@laptop.local` from the home Wi-Fi.
     openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKT/YvGZUHfZjFXX7XjTvKw17BVJBb1jLWcuwEvl1lym" ];
   };
@@ -836,12 +840,12 @@ in
   # An integration whose Python packages aren't installed asks for them in
   # its error message: add its name to extraComponents.
   #
-  # The Ecovacs Deebot vacuum cleans single rooms on request, and Open WebUI
-  # can ask it to: "posprzątaj łazienkę" in a chat makes the AI model call Home
-  # Assistant's "clean an area" tool through its MCP server (mcp_server below,
-  # at http://127.0.0.1:8123/api/mcp). Signing in to Ecovacs, matching the
-  # Deebot's rooms to Home Assistant's areas and connecting Open WebUI are
-  # done on the pages, once; the README has the steps.
+  # The Ecovacs Deebot vacuum cleans single rooms on request, both from chat in
+  # Open WebUI (through Home Assistant's MCP server, mcp_server below, at
+  # http://127.0.0.1:8123/api/mcp) and by voice directly to the laptop (through
+  # the local Wyoming voice services below). Signing in to Ecovacs, matching
+  # the Deebot's rooms to Home Assistant's areas, and creating the Polish voice
+  # assistant pipeline are done on the pages, once; the README has the steps.
   services.home-assistant = {
     enable = true;
     extraComponents = [
@@ -856,6 +860,8 @@ in
       "ecovacs"
       # Lets AI chats outside Home Assistant (Open WebUI) control the home
       "mcp_server"
+      # Local voice assistant (Whisper STT, Piper TTS, laptop microphone satellite)
+      "wyoming"
     ];
     config = {
       default_config = { };
@@ -872,11 +878,72 @@ in
       "automation ui" = "!include automations.yaml";
       "scene ui" = "!include scenes.yaml";
       "script ui" = "!include scripts.yaml";
+      # Whole-home vacuum voice commands that don't name an area or entity
+      # (built-in intents require one). Room-by-room cleaning uses Home
+      # Assistant's built-in HassVacuumCleanArea intent instead, extended with
+      # extra Polish phrasings in custom_sentences/pl/vacuum.yaml below.
+      intent_script = {
+        VacuumStartAll = {
+          speech.text = "Zaczynam odkurzać";
+          action = {
+            action = "vacuum.start";
+            target.entity_id = "all";
+          };
+        };
+        VacuumPause = {
+          speech.text = "Wstrzymano odkurzanie";
+          action = {
+            action = "vacuum.pause";
+            target.entity_id = "all";
+          };
+        };
+        VacuumReturnToBase = {
+          speech.text = "Odsyłam odkurzacz do bazy";
+          action = {
+            action = "vacuum.return_to_base";
+            target.entity_id = "all";
+          };
+        };
+      };
     };
   };
   systemd.tmpfiles.settings.home-assistant =
+    let
+      hassDir = config.services.home-assistant.configDir;
+      vacuumCustomSentences = pkgs.writeText "ha-custom-sentences-pl-vacuum.yaml" ''
+        language: "pl"
+        intents:
+          HassVacuumCleanArea:
+            data:
+              - sentences:
+                  - "(zacznij|zacząć) (odkurzać|sprzątać) [w|na] {area}"
+                  - "(odkurzaj|sprzątaj) [w|na] {area}"
+                  - "(odkurz|posprzątaj|sprzątnij|wyczyść) {area}"
+                  - "(włącz|uruchom|puść|wyślij) odkurzacz (w|na|do) {area}"
+                  - "odkurzacz (w|na|do) {area}"
+          VacuumStartAll:
+            data:
+              - sentences:
+                  - "(zacznij|zacząć) (odkurzać|sprzątać)"
+                  - "(odkurz|posprzątaj) [całe mieszkanie|cały dom|wszędzie]"
+                  - "(włącz|uruchom|puść) odkurzacz"
+                  - "(wznów|kontynuuj) (odkurzanie|sprzątanie)"
+          VacuumPause:
+            data:
+              - sentences:
+                  - "(zatrzymaj|wstrzymaj|stop|pauza) odkurzacz"
+                  - "(przestań|zatrzymaj|wstrzymaj) (odkurzać|odkurzanie|sprzątać|sprzątanie)"
+          VacuumReturnToBase:
+            data:
+              - sentences:
+                  - "(wróć|wracaj|zawróć) (do bazy|do stacji)"
+                  - "(odeślij|wyślij) odkurzacz (do bazy|do stacji)"
+                  - "odkurzacz (wróć|wracaj|do bazy|do stacji)"
+                  - "(zakończ|skończ) (odkurzanie|sprzątanie)"
+      '';
+    in
     lib.genAttrs
-      (map (name: "${config.services.home-assistant.configDir}/${name}.yaml") [
+      (map (name: "${hassDir}/${name}.yaml") [
         "automations"
         "scenes"
         "scripts"
@@ -887,7 +954,93 @@ in
           user = "hass";
           group = "hass";
         };
-      });
+      })
+    // lib.genAttrs
+      [
+        "${hassDir}/custom_sentences"
+        "${hassDir}/custom_sentences/pl"
+      ]
+      (_: {
+        d = {
+          mode = "0755";
+          user = "hass";
+          group = "hass";
+        };
+      })
+    // {
+      "${hassDir}/custom_sentences/pl/vacuum.yaml"."L+".argument = "${vacuumCustomSentences}";
+    };
+
+  # Local voice assistant for Home Assistant, running entirely on the laptop
+  # with no cloud services: openWakeWord listens for the wake word ("Okay
+  # Nabu"), wyoming-satellite records from the laptop's microphone and plays
+  # replies through its speakers, faster-whisper transcribes Polish speech to
+  # text, and Piper speaks Home Assistant's Polish replies back. All four
+  # listen on 127.0.0.1 only, so nothing is exposed on the Wi-Fi.
+  #
+  # Built-in wake words for --wake-word-name: okay_nabu, hey_jarvis, alexa,
+  # hey_mycroft, hey_rhasspy. Polish Piper voices: pl_PL-gosia-medium,
+  # pl_PL-darkman-medium, pl_PL-mc_speech-medium.
+  services.wyoming.openwakeword = {
+    enable = true;
+    uri = "tcp://127.0.0.1:10400";
+  };
+  services.wyoming.faster-whisper.servers.default = {
+    enable = true;
+    uri = "tcp://127.0.0.1:10300";
+    sttLibrary = "faster-whisper";
+    model = "small-int8";
+    language = "pl";
+    beamSize = 5;
+    zeroconf = {
+      enable = true;
+      name = "faster-whisper";
+    };
+    extraArgs = [
+      "--cpu-threads"
+      "4"
+      "--vad-filter"
+    ];
+  };
+  services.wyoming.piper.servers.default = {
+    enable = true;
+    uri = "tcp://127.0.0.1:10200";
+    voice = "pl_PL-gosia-medium";
+    zeroconf = {
+      enable = true;
+      name = "piper";
+    };
+  };
+  services.wyoming.satellite = {
+    enable = true;
+    user = "pawel";
+    group = "users";
+    name = "Laptop";
+    uri = "tcp://127.0.0.1:10700";
+    sounds = {
+      awake = "${pkgs.wyoming-satellite.src}/sounds/awake.wav";
+      done = "${pkgs.wyoming-satellite.src}/sounds/done.wav";
+    };
+    extraArgs = [
+      "--wake-uri"
+      "tcp://127.0.0.1:10400"
+      "--wake-word-name"
+      "okay_nabu"
+      "--zeroconf-name"
+      "laptop-voice"
+      "--zeroconf-host"
+      "127.0.0.1"
+    ];
+  };
+  systemd.services.wyoming-satellite = {
+    requires = [ "wyoming-openwakeword.service" ];
+    wants = [ "user@1000.service" ];
+    after = [
+      "wyoming-openwakeword.service"
+      "user@1000.service"
+    ];
+    serviceConfig.RestartSec = 5;
+  };
 
   # The laptop's own certificate authority, for HTTPS on the home Wi-Fi.
   # Nibomo works only over HTTPS, and no public authority signs certificates

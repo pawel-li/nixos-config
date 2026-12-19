@@ -333,6 +333,62 @@ has everything this needs installed; set it up once on the pages:
 The token is kept in Open WebUI's settings, which only its admin sees. To
 take the chat's access away, delete the token in Home Assistant.
 
+#### Local voice assistant (Polish)
+
+Speak directly to the laptop to control Home Assistant without opening an app
+or sending audio to the cloud: say **"Okay Nabu"**, wait for the chime, then
+say e.g. **"Zacznij odkurzać w moim pokoju"**, **"Zacznij odkurzać w łazience"**,
+**"Zatrzymaj odkurzacz"** or **"Wróć do bazy"**. Everything runs locally on
+the laptop: `openWakeWord` listens for the wake word, `wyoming-satellite` uses
+the laptop's microphone and speakers (even at the login screen, with nobody
+logged in), `faster-whisper` (`small-int8`) transcribes Polish speech, Home
+Assistant Assist runs the command, and `Piper` (`pl_PL-gosia-medium`) speaks
+the reply back.
+
+Set it up once in Home Assistant (<http://homeassistant.laptop.local>):
+
+1. **Map your rooms and Polish aliases** (if not already done for the Deebot
+   above). Under Settings → Areas, labels & zones, create an area for each
+   room and add Polish inflected forms as aliases — for example `Mój pokój`
+   with aliases `moim pokoju`, `mojego pokoju`, and `Łazienka` with aliases
+   `łazience`, `łazienkę`, `łazienki`. Then open the Deebot's vacuum entity →
+   cog → "Map vacuum segments to areas" and link each Deebot room to its area.
+2. **Add the local voice services.** Under Settings → Devices & services,
+   Home Assistant should discover three Wyoming Protocol services
+   (`faster-whisper`, `piper` and `Laptop`) — click Configure on each. If any
+   didn't show up on its own, click Add integration → Wyoming Protocol and
+   enter:
+   - Speech-to-text (Whisper): host `127.0.0.1`, port `10300`
+   - Text-to-speech (Piper): host `127.0.0.1`, port `10200`
+   - Laptop microphone & speaker: host `127.0.0.1`, port `10700`
+3. **Create a Polish Assist pipeline.** Under Settings → Voice assistants →
+   Add assistant:
+   - Name: e.g. `Polski` (and star it as your preferred assistant)
+   - Language: **Polski**
+   - Conversation agent: **Home Assistant**
+   - Speech-to-text: **faster-whisper** (language `pl`)
+   - Text-to-speech: **piper** (voice `pl_PL-gosia-medium`)
+   - Wake word: leave empty (the laptop detects the wake word locally before
+     streaming audio to Home Assistant)
+4. **Point the laptop satellite at that assistant.** Under Settings → Devices &
+   services → Wyoming Protocol → `Laptop`, check that its Assist pipeline is
+   set to `Preferred` (or `Polski`).
+
+- **Supported Polish vacuum phrases** (in addition to Home Assistant's built-in
+  Polish commands): "Zacznij odkurzać w …", "Zacznij sprzątać w …", "Odkurz …",
+  "Posprzątaj …", "Odkurzaj w …", "Puść / włącz / wyślij odkurzacz w/do …",
+  "Zacznij odkurzać" / "Odkurz całe mieszkanie", "Zatrzymaj odkurzacz" /
+  "Przestań odkurzać", "Wznów odkurzanie", "Wróć do bazy" / "Odeślij odkurzacz
+  do bazy".
+- **Change the wake word or voice:** in `hosts/laptop/configuration.nix`, swap
+  `okay_nabu` for `hey_jarvis`, `alexa`, `hey_mycroft` or `hey_rhasspy`, or
+  swap `pl_PL-gosia-medium` for `pl_PL-darkman-medium` or
+  `pl_PL-mc_speech-medium`.
+- **Check logs or tune volume:** `journalctl -fu wyoming-satellite` (or
+  `wyoming-faster-whisper-default`, `wyoming-piper-default`,
+  `wyoming-openwakeword`). Volume and mute follow PipeWire (`wpctl status` /
+  GNOME volume keys).
+
 ### Nibomo
 
 Nibomo is a flashcard app: it shows each card again just before you'd forget
