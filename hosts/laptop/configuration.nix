@@ -840,12 +840,12 @@ in
   # An integration whose Python packages aren't installed asks for them in
   # its error message: add its name to extraComponents.
   #
-  # The Ecovacs Deebot vacuum cleans single rooms on request, both from chat in
-  # Open WebUI (through Home Assistant's MCP server, mcp_server below, at
-  # http://127.0.0.1:8123/api/mcp) and by voice directly to the laptop (through
-  # the local Wyoming voice services below). Signing in to Ecovacs, matching
-  # the Deebot's rooms to Home Assistant's areas, and creating the Polish voice
-  # assistant pipeline are done on the pages, once; the README has the steps.
+  # The Ecovacs Deebot vacuum (Zgredek) cleans single rooms, the whole home, or
+  # the whole home with exclusions — vacuum+mop by default, vacuum-only when
+  # "bez mopowania" is requested. Simple Polish voice commands run instantly via
+  # local intents; compound, multi-room, or delayed commands (e.g. "posprzątaj
+  # cały dom bez sypialni za godzinę i włącz jazz playlistę na Spotify teraz")
+  # fall through to local Ollama (`qwen3:4b-instruct`) calling the scripts below.
   services.home-assistant = {
     enable = true;
     extraComponents = [
@@ -862,6 +862,10 @@ in
       "mcp_server"
       # Local voice assistant (Whisper STT, Piper TTS, laptop microphone satellite)
       "wyoming"
+      # Local LLM conversation agent for compound / delayed / multi-action commands
+      "ollama"
+      # Spotify playback control
+      "spotify"
     ];
     config = {
       default_config = { };
@@ -878,30 +882,351 @@ in
       "automation ui" = "!include automations.yaml";
       "scene ui" = "!include scenes.yaml";
       "script ui" = "!include scripts.yaml";
-      # Whole-home vacuum voice commands that don't name an area or entity
-      # (built-in intents require one). Room-by-room cleaning uses Home
-      # Assistant's built-in HassVacuumCleanArea intent instead, extended with
-      # extra Polish phrasings in custom_sentences/pl/vacuum.yaml below.
+      # Declarative voice-assistant scripts (loaded alongside UI scripts above).
+      # Expose `sprzataj_dom`, `anuluj_zaplanowane_sprzatanie`, and
+      # `odtworz_spotify` to Assist so Ollama can call them in compound commands.
+      "script nix" = {
+        sprzataj_dom_wykonaj = {
+          alias = "Sprzątaj dom (wykonanie)";
+          mode = "restart";
+          sequence = [
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ delay_minutes | default(0) | int(0) > 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  delay.minutes = "{{ delay_minutes | int(0) }}";
+                }
+              ];
+            }
+            {
+              variables = {
+                all_rooms = [
+                  "moj_pokoj"
+                  "kuchnia"
+                  "lazienka"
+                  "salon"
+                  "przedpokoj"
+                  "sypialnia"
+                ];
+                room_map = {
+                  moj_pokoj = "moj_pokoj";
+                  "mój pokój" = "moj_pokoj";
+                  "moj pokoj" = "moj_pokoj";
+                  "moim pokoju" = "moj_pokoj";
+                  "mojego pokoju" = "moj_pokoj";
+                  biuro = "moj_pokoj";
+                  biurze = "moj_pokoj";
+                  biura = "moj_pokoj";
+                  kuchnia = "kuchnia";
+                  kuchni = "kuchnia";
+                  "kuchnię" = "kuchnia";
+                  kuchnie = "kuchnia";
+                  lazienka = "lazienka";
+                  "łazienka" = "lazienka";
+                  "łazience" = "lazienka";
+                  "łazienkę" = "lazienka";
+                  "łazienki" = "lazienka";
+                  lazience = "lazienka";
+                  lazienke = "lazienka";
+                  salon = "salon";
+                  salonie = "salon";
+                  salonu = "salon";
+                  przedpokoj = "przedpokoj";
+                  "przedpokój" = "przedpokoj";
+                  przedpokoju = "przedpokoj";
+                  korytarz = "przedpokoj";
+                  korytarzu = "przedpokoj";
+                  hol = "przedpokoj";
+                  holu = "przedpokoj";
+                  sypialnia = "sypialnia";
+                  sypialni = "sypialnia";
+                  "sypialnię" = "sypialnia";
+                  sypialnie = "sypialnia";
+                  "pokój kota" = "sypialnia";
+                  "pokoju kota" = "sypialnia";
+                  "pokoj kota" = "sypialnia";
+                };
+                use_vac_only = "{{ without_mop | default(false) | bool(false) }}";
+                included_ids = ''
+                  {% set raw = rooms if (rooms is iterable and rooms is not string) else (rooms | default("") | string).split(",") %}
+                  {% set ns = namespace(ids=[]) %}
+                  {% for item in raw %}
+                    {% set key = item | string | trim | lower %}
+                    {% if key in room_map and room_map[key] not in ns.ids %}
+                      {% set ns.ids = ns.ids + [room_map[key]] %}
+                    {% elif key in all_rooms and key not in ns.ids %}
+                      {% set ns.ids = ns.ids + [key] %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ ns.ids }}
+                '';
+                excluded_ids = ''
+                  {% set raw = exclude_rooms if (exclude_rooms is iterable and exclude_rooms is not string) else (exclude_rooms | default("") | string).split(",") %}
+                  {% set ns = namespace(ids=[]) %}
+                  {% for item in raw %}
+                    {% set key = item | string | trim | lower %}
+                    {% if key in room_map and room_map[key] not in ns.ids %}
+                      {% set ns.ids = ns.ids + [room_map[key]] %}
+                    {% elif key in all_rooms and key not in ns.ids %}
+                      {% set ns.ids = ns.ids + [key] %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ ns.ids }}
+                '';
+                clean_whole_home = "{{ (included_ids | length == 0) and (excluded_ids | length == 0) }}";
+                target_areas = "{{ (included_ids if (included_ids | length > 0) else all_rooms) | reject('in', excluded_ids) | list }}";
+              };
+            }
+            {
+              action = "select.select_option";
+              target.entity_id = "select.zgredek_work_mode";
+              data.option = "{{ 'vacuum' if use_vac_only else 'vacuum_and_mop' }}";
+            }
+            {
+              delay.seconds = 1;
+            }
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ clean_whole_home }}";
+                }
+              ];
+              "then" = [
+                {
+                  action = "vacuum.start";
+                  target.entity_id = "vacuum.zgredek";
+                }
+              ];
+              "else" = [
+                {
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ target_areas | length > 0 }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "vacuum.clean_area";
+                      target.entity_id = "vacuum.zgredek";
+                      data.cleaning_area_id = "{{ target_areas }}";
+                    }
+                  ];
+                }
+              ];
+            }
+          ];
+        };
+        sprzataj_dom = {
+          alias = "Sprzątaj dom";
+          description = "Wysyła odkurzacz Zgredek do sprzątania wybranych pokoi lub całego domu, opcjonalnie z wykluczeniem pokoi, bez mopowania albo z opóźnieniem w minutach. Domyślnie Zgredek odkurza i mopuje (without_mop=false); ustaw without_mop=true TYLKO jeśli użytkownik wyraźnie powie bez mopowania lub samo odkurzanie. Dostępne pokoje: moj_pokoj (Mój pokój/Biuro), kuchnia, lazienka, salon, przedpokoj, sypialnia (Sypialnia/Pokój kota).";
+          mode = "parallel";
+          fields = {
+            rooms = {
+              name = "Pokoje";
+              description = "ID pokoi po przecinku (np. moj_pokoj,lazienka) albo puste/all dla całego domu.";
+              selector.text = { };
+            };
+            exclude_rooms = {
+              name = "Wykluczone pokoje";
+              description = "ID pokoi do pominięcia po przecinku (np. sypialnia).";
+              selector.text = { };
+            };
+            without_mop = {
+              name = "Bez mopowania";
+              description = "Ustaw true TYLKO gdy użytkownik prosi bez mopowania lub samo odkurzanie. Domyślnie false (vac + mop).";
+              default = false;
+              selector.boolean = { };
+            };
+            delay_minutes = {
+              name = "Opóźnienie w minutach";
+              description = "Za ile minut rozpocząć sprzątanie (0 = teraz, 30 = za pół godziny, 60 = za godzinę).";
+              default = 0;
+              selector.number = {
+                min = 0;
+                max = 1440;
+                step = 1;
+              };
+            };
+          };
+          sequence = [
+            {
+              # Non-blocking launch so delayed jobs return immediately and allow
+              # another tool (e.g. Spotify) to run in the same voice command.
+              action = "script.turn_on";
+              target.entity_id = "script.sprzataj_dom_wykonaj";
+              data.variables = {
+                rooms = "{{ rooms | default('') }}";
+                exclude_rooms = "{{ exclude_rooms | default('') }}";
+                without_mop = "{{ without_mop | default(false) | bool(false) }}";
+                delay_minutes = "{{ delay_minutes | default(0) | int(0) }}";
+              };
+            }
+          ];
+        };
+        anuluj_zaplanowane_sprzatanie = {
+          alias = "Anuluj zaplanowane sprzątanie";
+          description = "Anuluje oczekujące, opóźnione sprzątanie odkurzacza Zgredek.";
+          sequence = [
+            {
+              action = "script.turn_off";
+              target.entity_id = "script.sprzataj_dom_wykonaj";
+            }
+          ];
+        };
+        odtworz_spotify = {
+          alias = "Odtwórz Spotify";
+          description = "Włącza muzykę lub playlistę na Spotify (np. jazz, rock, ulubione).";
+          fields = {
+            query = {
+              name = "Muzyka lub playlista";
+              description = "Czego szukać / jaka playlista na Spotify (np. jazz).";
+              required = true;
+              selector.text = { };
+            };
+          };
+          sequence = [
+            {
+              variables.spotify_players = "{{ states.media_player | selectattr('entity_id', 'match', '^media_player\\.spotify') | map(attribute='entity_id') | list }}";
+            }
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ spotify_players | length > 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  action = "media_player.play_media";
+                  target.entity_id = "{{ spotify_players[0] }}";
+                  data = {
+                    media_content_type = "playlist";
+                    media_content_id = "{{ query }}";
+                  };
+                }
+              ];
+              "else" = [
+                {
+                  variables.result = {
+                    ok = false;
+                    message = "Spotify nie jest jeszcze połączone w Home Assistant — dodaj integrację Spotify w Ustawieniach.";
+                  };
+                }
+                {
+                  stop = "Spotify nie jest jeszcze skonfigurowane";
+                  response_variable = "result";
+                }
+              ];
+            }
+          ];
+        };
+      };
+      # Fast local Polish vacuum intents (0.05s, before LLM fallback). Every
+      # cleaning intent sets Zgredek's work mode explicitly: vac + mop by
+      # default, vac-only ONLY when "bez mopowania" / "tylko odkurz" is said.
       intent_script = {
-        VacuumStartAll = {
-          speech.text = "Zaczynam odkurzać";
+        CleanRoomVacMop = {
+          speech.text = "Zaczynam odkurzanie i mopowanie: {{ area }}";
+          action = {
+            action = "script.sprzataj_dom";
+            data = {
+              rooms = "{{ area }}";
+              without_mop = false;
+              delay_minutes = 0;
+            };
+          };
+        };
+        CleanRoomVacOnly = {
+          speech.text = "Zaczynam samo odkurzanie bez mopowania: {{ area }}";
+          action = {
+            action = "script.sprzataj_dom";
+            data = {
+              rooms = "{{ area }}";
+              without_mop = true;
+              delay_minutes = 0;
+            };
+          };
+        };
+        CleanAllVacMop = {
+          speech.text = "Zaczynam odkurzanie i mopowanie całego domu";
+          action = {
+            action = "script.sprzataj_dom";
+            data = {
+              rooms = "";
+              exclude_rooms = "";
+              without_mop = false;
+              delay_minutes = 0;
+            };
+          };
+        };
+        CleanAllVacOnly = {
+          speech.text = "Zaczynam samo odkurzanie całego domu bez mopowania";
+          action = {
+            action = "script.sprzataj_dom";
+            data = {
+              rooms = "";
+              exclude_rooms = "";
+              without_mop = true;
+              delay_minutes = 0;
+            };
+          };
+        };
+        CleanAllExceptVacMop = {
+          speech.text = "Zaczynam odkurzanie i mopowanie całego domu bez: {{ area }}";
+          action = {
+            action = "script.sprzataj_dom";
+            data = {
+              rooms = "";
+              exclude_rooms = "{{ area }}";
+              without_mop = false;
+              delay_minutes = 0;
+            };
+          };
+        };
+        CleanAllExceptVacOnly = {
+          speech.text = "Zaczynam samo odkurzanie całego domu bez mopowania, bez: {{ area }}";
+          action = {
+            action = "script.sprzataj_dom";
+            data = {
+              rooms = "";
+              exclude_rooms = "{{ area }}";
+              without_mop = true;
+              delay_minutes = 0;
+            };
+          };
+        };
+        VacuumResume = {
+          speech.text = "Wznawiam odkurzanie";
           action = {
             action = "vacuum.start";
-            target.entity_id = "all";
+            target.entity_id = "vacuum.zgredek";
           };
         };
         VacuumPause = {
           speech.text = "Wstrzymano odkurzanie";
           action = {
             action = "vacuum.pause";
-            target.entity_id = "all";
+            target.entity_id = "vacuum.zgredek";
           };
         };
         VacuumReturnToBase = {
           speech.text = "Odsyłam odkurzacz do bazy";
           action = {
             action = "vacuum.return_to_base";
-            target.entity_id = "all";
+            target.entity_id = "vacuum.zgredek";
+          };
+        };
+        CancelScheduledCleaning = {
+          speech.text = "Anulowano zaplanowane sprzątanie";
+          action = {
+            action = "script.anuluj_zaplanowane_sprzatanie";
           };
         };
       };
@@ -913,20 +1238,41 @@ in
       vacuumCustomSentences = pkgs.writeText "ha-custom-sentences-pl-vacuum.yaml" ''
         language: "pl"
         intents:
-          HassVacuumCleanArea:
+          CleanRoomVacOnly:
             data:
               - sentences:
-                  - "(zacznij|zacząć) (odkurzać|sprzątać) [w|na] {area}"
-                  - "(odkurzaj|sprzątaj) [w|na] {area}"
-                  - "(odkurz|odkóż|posprzątaj|sprzątnij|wyczyść) {area}"
-                  - "(włącz|uruchom|puść|wyślij) odkurzacz (w|na|do) {area}"
-                  - "odkurzacz (w|na|do) {area}"
-          VacuumStartAll:
+                  - "[zacznij|zacząć] (odkurzać|odkurzaj|odkurz|odkóż|poodkurzaj|poodkurzać|sprzątać|sprzątaj|posprzątaj|sprzątnij|wyczyść) [w|na] {area} (bez mopowania|bez mopa|samo odkurzanie|na sucho)"
+                  - "(tylko odkurz|tylko poodkurzaj|tylko odkurzaj) [w|na] {area}"
+                  - "(włącz|uruchom|puść|wyślij) odkurzacz (w|na|do) {area} (bez mopowania|bez mopa|na sucho)"
+          CleanRoomVacMop:
             data:
               - sentences:
-                  - "(zacznij|zacząć) (odkurzać|sprzątać)"
-                  - "(odkurz|odkóż|posprzątaj) [całe mieszkanie|cały dom|wszędzie]"
-                  - "(włącz|uruchom|puść) odkurzacz"
+                  - "[zacznij|zacząć] (odkurzać|odkurzaj|odkurz|odkóż|poodkurzaj|poodkurzać|sprzątać|sprzątaj|posprzątaj|sprzątnij|wyczyść|umyj) [w|na] {area} [z mopowaniem|z mopem]"
+                  - "(włącz|uruchom|puść|wyślij) odkurzacz (w|na|do) {area} [z mopowaniem|z mopem]"
+                  - "odkurzacz (w|na|do) {area} [z mopowaniem|z mopem]"
+          CleanAllExceptVacOnly:
+            data:
+              - sentences:
+                  - "[zacznij|zacząć] (odkurzać|odkurzaj|odkurz|odkóż|poodkurzaj|poodkurzać|sprzątać|sprzątaj|posprzątaj|sprzątnij|wyczyść) (cały dom|całe mieszkanie|wszędzie) (bez|oprócz) {area} (bez mopowania|bez mopa|na sucho)"
+                  - "(tylko odkurz|tylko poodkurzaj) (cały dom|całe mieszkanie|wszędzie) (bez|oprócz) {area}"
+          CleanAllExceptVacMop:
+            data:
+              - sentences:
+                  - "[zacznij|zacząć] (odkurzać|odkurzaj|odkurz|odkóż|poodkurzaj|poodkurzać|sprzątać|sprzątaj|posprzątaj|sprzątnij|wyczyść|umyj) (cały dom|całe mieszkanie|wszędzie) (bez|oprócz) {area} [z mopowaniem|z mopem]"
+          CleanAllVacOnly:
+            data:
+              - sentences:
+                  - "[zacznij|zacząć] (odkurzać|odkurzaj|odkurz|odkóż|poodkurzaj|poodkurzać|sprzątać|sprzątaj|posprzątaj|sprzątnij|wyczyść) [cały dom|całe mieszkanie|wszędzie] (bez mopowania|bez mopa|samo odkurzanie|na sucho)"
+                  - "(tylko odkurz|tylko poodkurzaj) [cały dom|całe mieszkanie|wszędzie]"
+          CleanAllVacMop:
+            data:
+              - sentences:
+                  - "(zacznij|zacząć) (odkurzać|poodkurzać|sprzątać) [cały dom|całe mieszkanie|wszędzie] [z mopowaniem|z mopem]"
+                  - "(odkurz|odkóż|poodkurzaj|posprzątaj|wyczyść|umyj) [cały dom|całe mieszkanie|wszędzie] [z mopowaniem|z mopem]"
+                  - "(włącz|uruchom|puść) odkurzacz [z mopowaniem|z mopem]"
+          VacuumResume:
+            data:
+              - sentences:
                   - "(wznów|kontynuuj) (odkurzanie|sprzątanie)"
           VacuumPause:
             data:
@@ -940,6 +1286,10 @@ in
                   - "(odeślij|wyślij) odkurzacz (do bazy|do stacji)"
                   - "odkurzacz (wróć|wróci|wracaj|do bazy|do stacji)"
                   - "(zakończ|skończ) (odkurzanie|sprzątanie)"
+          CancelScheduledCleaning:
+            data:
+              - sentences:
+                  - "(anuluj|odwołaj) [zaplanowane] (sprzątanie|odkurzanie)"
       '';
     in
     lib.genAttrs
@@ -972,19 +1322,249 @@ in
     };
 
   # Local voice assistant for Home Assistant, running entirely on the laptop
-  # with no cloud services: openWakeWord listens for the wake word ("Okay
-  # Nabu"), wyoming-satellite records from the laptop's microphone and plays
-  # replies through its speakers, faster-whisper transcribes Polish speech to
-  # text, and Piper speaks Home Assistant's Polish replies back. All four
-  # listen on 127.0.0.1 only, so nothing is exposed on the Wi-Fi.
+  # with no cloud services: wyoming-sherpa-kws listens for the custom wake word
+  # ("Okej klanker") using a tiny 5 MB sherpa-onnx keyword spotter,
+  # wyoming-satellite records from the laptop's microphone and plays replies
+  # through its speakers, faster-whisper transcribes Polish speech to text, and
+  # Piper speaks Home Assistant's Polish replies back. All four listen on
+  # 127.0.0.1 only, so nothing is exposed on the Wi-Fi.
   #
-  # Built-in wake words for --wake-word-name: okay_nabu, hey_jarvis, alexa,
-  # hey_mycroft, hey_rhasspy. Polish Piper voices: pl_PL-gosia-medium,
-  # pl_PL-darkman-medium, pl_PL-mc_speech-medium.
-  services.wyoming.openwakeword = {
-    enable = true;
-    uri = "tcp://127.0.0.1:10400";
-  };
+  # Polish Piper voices: pl_PL-gosia-medium, pl_PL-darkman-medium,
+  # pl_PL-mc_speech-medium.
+  systemd.services.wyoming-sherpa-kws =
+    let
+      kwsModel = pkgs.runCommand "sherpa-onnx-kws-gigaspeech-3.3M" {
+        src = pkgs.fetchurl {
+          url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2";
+          hash = "sha256-8XABO0cW5Btiub/YCWh8IHzveY75vGU01SThevm2Vho=";
+        };
+      } ''
+        mkdir -p "$out"
+        tar -xjf "$src" --strip-components=1 -C "$out"
+      '';
+      keywordsFile = pkgs.writeText "wyoming-sherpa-kws-keywords.txt" ''
+        ▁OKAY ▁C LA N K ER @okej_klanker
+        ▁O K ▁C LA N K ER @okej_klanker
+        ▁O KE Y ▁C LA N K ER @okej_klanker
+        ▁OKAY ▁K LA N K ER @okej_klanker
+        ▁O K ▁K LA N K ER @okej_klanker
+        ▁O KE Y ▁K LA N K ER @okej_klanker
+      '';
+      pythonEnv = pkgs.python3.withPackages (ps: with ps; [
+        sherpa-onnx
+        wyoming
+        numpy
+      ]);
+      serverScript = pkgs.writeText "wyoming-sherpa-kws.py" ''
+        import argparse
+        import asyncio
+        import logging
+        import time
+        from functools import partial
+
+        import numpy as np
+        import sherpa_onnx
+        from wyoming.audio import AudioChunk, AudioChunkConverter, AudioStart, AudioStop
+        from wyoming.event import Event
+        from wyoming.info import Attribution, Describe, Info, WakeModel, WakeProgram
+        from wyoming.server import AsyncEventHandler, AsyncServer
+        from wyoming.wake import Detect, Detection, NotDetected
+
+        _LOGGER = logging.getLogger("wyoming-sherpa-kws")
+
+
+        class SherpaKwsEventHandler(AsyncEventHandler):
+            def __init__(self, kws, wake_name, wake_phrase, refractory_seconds, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.kws = kws
+                self.wake_name = wake_name
+                self.wake_phrase = wake_phrase
+                self.refractory_seconds = refractory_seconds
+                self.converter = AudioChunkConverter(rate=16000, width=2, channels=1)
+                self.stream = kws.create_stream()
+                self.audio_timestamp = 0
+                self.detected = False
+                self.last_detected = 0.0
+
+            def _reset_stream(self):
+                self.stream = self.kws.create_stream()
+
+            async def _drain_and_emit(self):
+                while self.kws.is_ready(self.stream):
+                    self.kws.decode_stream(self.stream)
+                    result = self.kws.get_result(self.stream)
+                    if result:
+                        self.kws.reset_stream(self.stream)
+                        now = time.monotonic()
+                        if now - self.last_detected >= self.refractory_seconds:
+                            self.last_detected = now
+                            self.detected = True
+                            _LOGGER.info("Detected wake word: %s (matched %s)", self.wake_name, result)
+                            await self.write_event(
+                                Detection(name=self.wake_name, timestamp=self.audio_timestamp).event()
+                            )
+                            return True
+                return False
+
+            async def handle_event(self, event: Event) -> bool:
+                if Describe.is_type(event.type):
+                    info = Info(
+                        wake=[
+                            WakeProgram(
+                                name="sherpa-kws",
+                                description="Local keyword spotting with sherpa-onnx",
+                                attribution=Attribution(
+                                    name="k2-fsa",
+                                    url="https://github.com/k2-fsa/sherpa-onnx",
+                                ),
+                                installed=True,
+                                version="1.0.0",
+                                models=[
+                                    WakeModel(
+                                        name=self.wake_name,
+                                        description=self.wake_phrase,
+                                        phrase=self.wake_phrase,
+                                        attribution=Attribution(
+                                            name="k2-fsa",
+                                            url="https://github.com/k2-fsa/sherpa-onnx",
+                                        ),
+                                        installed=True,
+                                        languages=["pl", "en"],
+                                        version="1.0.0",
+                                    )
+                                ],
+                            )
+                        ]
+                    )
+                    await self.write_event(info.event())
+                    return True
+
+                if Detect.is_type(event.type):
+                    self._reset_stream()
+                    self.detected = False
+                    return True
+
+                if AudioStart.is_type(event.type):
+                    self._reset_stream()
+                    self.audio_timestamp = 0
+                    self.detected = False
+                    return True
+
+                if AudioChunk.is_type(event.type):
+                    chunk = self.converter.convert(AudioChunk.from_event(event))
+                    self.audio_timestamp = chunk.timestamp or self.audio_timestamp
+                    if chunk.audio:
+                        samples = np.frombuffer(chunk.audio, dtype=np.int16).astype(np.float32) / 32768.0
+                        self.stream.accept_waveform(16000, samples)
+                        await self._drain_and_emit()
+                    return True
+
+                if AudioStop.is_type(event.type):
+                    if not self.detected:
+                        # Flush Zipformer right-context frames when speaker pauses right after wake word.
+                        self.stream.accept_waveform(16000, np.zeros(6400, dtype=np.float32))
+                        self.stream.input_finished()
+                        await self._drain_and_emit()
+                    if not self.detected:
+                        await self.write_event(NotDetected().event())
+                    self._reset_stream()
+                    self.detected = False
+                    return True
+
+                return True
+
+
+        async def main():
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--uri", required=True)
+            parser.add_argument("--model-dir", required=True)
+            parser.add_argument("--keywords-file", required=True)
+            parser.add_argument("--wake-word-name", default="okej_klanker")
+            parser.add_argument("--wake-word-phrase", default="Okej klanker")
+            parser.add_argument("--threshold", type=float, default=0.25)
+            parser.add_argument("--keywords-score", type=float, default=1.5)
+            parser.add_argument("--refractory-seconds", type=float, default=2.0)
+            args = parser.parse_args()
+
+            logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
+            kws = sherpa_onnx.KeywordSpotter(
+                tokens=f"{args.model_dir}/tokens.txt",
+                encoder=f"{args.model_dir}/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                decoder=f"{args.model_dir}/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                joiner=f"{args.model_dir}/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                num_threads=2,
+                keywords_file=args.keywords_file,
+                keywords_score=args.keywords_score,
+                keywords_threshold=args.threshold,
+            )
+            server = AsyncServer.from_uri(args.uri)
+            _LOGGER.info("Ready (%s at %s)", args.wake_word_phrase, args.uri)
+            await server.run(
+                partial(
+                    SherpaKwsEventHandler,
+                    kws,
+                    args.wake_word_name,
+                    args.wake_word_phrase,
+                    args.refractory_seconds,
+                )
+            )
+
+
+        if __name__ == "__main__":
+            asyncio.run(main())
+      '';
+    in
+    {
+      description = "Wyoming custom wake-word server (sherpa-onnx KWS: Okej klanker)";
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        DynamicUser = true;
+        User = "wyoming-sherpa-kws";
+        ExecStart = lib.escapeShellArgs [
+          "${pythonEnv}/bin/python3"
+          "${serverScript}"
+          "--uri"
+          "tcp://127.0.0.1:10400"
+          "--model-dir"
+          "${kwsModel}"
+          "--keywords-file"
+          "${keywordsFile}"
+          "--wake-word-name"
+          "okej_klanker"
+          "--wake-word-phrase"
+          "Okej klanker"
+        ];
+        Restart = "always";
+        RestartSec = 5;
+        CapabilityBoundingSet = "";
+        DevicePolicy = "closed";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = false; # onnxruntime
+        PrivateDevices = true;
+        PrivateUsers = true;
+        ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectControlGroups = true;
+        ProtectProc = "invisible";
+        ProcSubset = "all";
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
+          "AF_UNIX"
+        ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged"
+        ];
+        UMask = "0077";
+      };
+    };
   services.wyoming.faster-whisper.servers.default = {
     enable = true;
     uri = "tcp://127.0.0.1:10300";
@@ -992,7 +1572,7 @@ in
     model = "small-int8";
     language = "pl";
     beamSize = 2;
-    initialPrompt = "Odkurz, zacznij odkurzać, posprzątaj, zatrzymaj odkurzacz, wróć do bazy.";
+    initialPrompt = "Poodkurzaj, posprzątaj, odkurz, bez mopowania, cały dom, bez sypialni, mój pokój, biuro, łazienka, kuchnia, salon, przedpokój, pokój kota, za godzinę, zatrzymaj odkurzacz, wróć do bazy, włącz Spotify.";
     zeroconf = {
       enable = true;
       name = "faster-whisper";
@@ -1026,7 +1606,9 @@ in
       "--wake-uri"
       "tcp://127.0.0.1:10400"
       "--wake-word-name"
-      "okay_nabu"
+      "okej_klanker"
+      "--mic-seconds-to-mute-after-awake-wav"
+      "0.25"
       "--zeroconf-name"
       "laptop-voice"
       "--zeroconf-host"
@@ -1034,10 +1616,10 @@ in
     ];
   };
   systemd.services.wyoming-satellite = {
-    requires = [ "wyoming-openwakeword.service" ];
+    requires = [ "wyoming-sherpa-kws.service" ];
     wants = [ "user@1000.service" ];
     after = [
-      "wyoming-openwakeword.service"
+      "wyoming-sherpa-kws.service"
       "user@1000.service"
     ];
     serviceConfig.RestartSec = 5;
