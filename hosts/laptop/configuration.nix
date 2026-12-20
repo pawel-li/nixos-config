@@ -2454,7 +2454,7 @@ in
         };
         steruj_muzyka = {
           alias = "Steruj muzyką";
-          description = "Steruje aktualnym lub zaplanowanym odtwarzaniem muzyki: następna piosenka (next), poprzednia piosenka (previous), pauza (pause), wznów (play), głośniej (volume_up), ciszej (volume_down), konkretna głośność (volume_set + volume_percent), wycisz (mute), odcisz (unmute), anuluj zaplanowaną muzykę (cancel_scheduled).";
+          description = "Steruje aktualnym lub zaplanowanym odtwarzaniem muzyki: następna piosenka (next), poprzednia piosenka (previous), pauza (pause), wznów (play), głośniej (volume_up), ciszej (volume_down), konkretna głośność (volume_set + volume_percent), wycisz (mute), odcisz (unmute), anuluj zaplanowaną muzykę (cancel_scheduled). Steruje też Spotify grającym na telefonie, jeśli jest integracja Spotify. Gdy wynik ma pole message, powiedz je użytkownikowi.";
           fields = {
             command = {
               name = "Komenda";
@@ -2508,23 +2508,21 @@ in
                     {{ spotify_players }}
                   {% elif raw_device is search('laptop') %}
                     {{ all_ma | select('search', '(?i)laptop') | list }}
-                  {% elif cmd in ['play', 'resume'] %}
-                    {% if paused_players | length > 0 %}
-                      {{ paused_players }}
-                    {% elif playing_players | length > 0 %}
-                      {{ playing_players }}
-                    {% else %}
-                      {% set laptop_ma = all_ma | select('search', '(?i)laptop') | list %}
-                      {{ laptop_ma if (laptop_ma | length > 0) else all_ma[:1] }}
-                    {% endif %}
                   {% else %}
-                    {% if playing_players | length > 0 %}
-                      {{ playing_players }}
-                    {% elif paused_players | length > 0 %}
-                      {{ paused_players }}
+                    {% set ma_playing = playing_players | select('in', all_ma) | list %}
+                    {% set sp_playing = playing_players | select('in', spotify_players) | list %}
+                    {% set other_playing = playing_players | reject('in', all_ma) | reject('in', spotify_players) | list %}
+                    {% set ma_paused = paused_players | select('in', all_ma) | list %}
+                    {% set sp_paused = paused_players | select('in', spotify_players) | list %}
+                    {% set laptop_ma = all_ma | select('search', '(?i)laptop') | list %}
+                    {% if cmd in ['play', 'resume', 'wznow', 'wznów'] %}
+                      {{ ma_paused or sp_paused or ma_playing or sp_playing or laptop_ma or all_ma[:1] }}
                     {% else %}
-                      {% set laptop_ma = all_ma | select('search', '(?i)laptop') | list %}
-                      {{ laptop_ma if (laptop_ma | length > 0) else all_ma[:1] }}
+                      {# Music Assistant first: its Spotify playback also shows on the
+                         account's entity, and both would skip. Never wake an idle
+                         player for next/pause/volume: starting it takes the Spotify
+                         account away from the phone. #}
+                      {{ ma_playing or sp_playing or other_playing or ma_paused or sp_paused or [] }}
                     {% endif %}
                   {% endif %}
                 '';
@@ -2565,7 +2563,7 @@ in
                 {
                   variables.result = {
                     ok = false;
-                    message = "Nie znaleziono aktywnego odtwarzacza muzyki w Home Assistant.";
+                    message = "{% if spotify_players | length == 0 %}Nic, czym steruję, teraz nie gra. Muzyką grającą na telefonie będę mógł sterować dopiero po dodaniu integracji Spotify w Home Assistant.{% else %}Nic teraz nie gra.{% endif %}";
                   };
                 }
                 {
