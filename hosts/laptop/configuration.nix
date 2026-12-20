@@ -136,6 +136,11 @@ in
   # battery is nearly empty (the default, hybrid sleep, is switched off above).
   services.upower.criticalPowerAction = "PowerOff";
 
+  # Compressed in-RAM swap safety net for the 15 GiB laptop running Immich,
+  # Paperless, Jellyfin, Home Assistant, Whisper, Docker/Nibomo, and Ollama
+  # without touching the SSD.
+  zramSwap.enable = true;
+
   nixpkgs.config.allowUnfree = true;
 
   users.users.pawel = {
@@ -863,7 +868,13 @@ in
   # models in Open WebUI under Admin Panel → Settings → Models. With no
   # graphics card to use, it runs them on the processor, so small models
   # (3-8B) work best.
-  services.ollama.enable = true;
+  services.ollama = {
+    enable = true;
+    environmentVariables = {
+      OLLAMA_KEEP_ALIVE = "5m";
+      OLLAMA_MAX_LOADED_MODELS = "1";
+    };
+  };
 
   # Home Assistant: smart home, at http://homeassistant.laptop.local. The
   # first visit walks you through creating your account. Devices it finds on
@@ -874,12 +885,17 @@ in
   #
   # The Ecovacs Deebot vacuum (Zgredek) cleans single rooms, the whole home, or
   # the whole home with exclusions — vacuum+mop by default, vacuum-only when
-  # "bez mopowania" is requested. Simple Polish voice commands run instantly via
-  # local intents; compound, multi-room, or delayed commands (e.g. "posprzątaj
-  # cały dom bez sypialni za godzinę i włącz jazz playlistę na Spotify teraz")
-  # fall through to local Ollama (`qwen3:4b-instruct`) calling the scripts below.
+  # "bez mopowania" is requested. Polish voice commands are handled by Google
+  # Gemini (`gemini-3.1-flash-lite`) calling the scripts below in parallel (with
+  # local Ollama available as a fallback).
   services.home-assistant = {
     enable = true;
+    extraPackages =
+      python3Packages: with python3Packages; [
+        # Hardware-accelerated HTTP/WebSocket compression (silences HA HTTP warning)
+        zlib-ng
+        isal
+      ];
     extraComponents = [
       # what the first-run setup sets up
       "default_config"
@@ -888,6 +904,8 @@ in
       "radio_browser"
       "google_translate"
       "shopping_list"
+      # Router SSDP/UPnP discovery flow dependency (`getmac`)
+      "upnp"
       # Ecovacs Deebot robot vacuums, through Ecovacs' cloud
       "ecovacs"
       # Gree split air conditioners (local UDP port 7000)
@@ -920,8 +938,8 @@ in
       # Declarative voice-assistant scripts (loaded alongside UI scripts above).
       # Expose `sprzataj_dom`, `anuluj_zaplanowane_sprzatanie`,
       # `steruj_klimatyzacja`, `anuluj_zaplanowana_klimatyzacje`,
-      # `odtworz_spotify`, and `zatrzymaj_muzyke` to Assist so Ollama can call
-      # them in compound or delayed commands.
+      # `odtworz_spotify`, `steruj_muzyka`, and `zatrzymaj_muzyke` to Assist so
+      # Gemini can call them in compound or delayed commands.
       "script nix" = {
         sprzataj_dom_wykonaj = {
           alias = "Sprzątaj dom (wykonanie)";
@@ -1008,7 +1026,7 @@ in
                   {% set raw = rooms if (rooms is iterable and rooms is not string) else (rooms | default("") | string).split(",") %}
                   {% set ns = namespace(ids=[]) %}
                   {% for item in raw %}
-                    {% set key = item | string | trim | lower %}
+                    {% set key = item | string | trim | lower | regex_replace("^(w|we|na|do)\\s+", "") | trim %}
                     {% if key in room_map and room_map[key] not in ns.ids %}
                       {% set ns.ids = ns.ids + [room_map[key]] %}
                     {% elif key in all_rooms and key not in ns.ids %}
@@ -1021,7 +1039,7 @@ in
                   {% set raw = exclude_rooms if (exclude_rooms is iterable and exclude_rooms is not string) else (exclude_rooms | default("") | string).split(",") %}
                   {% set ns = namespace(ids=[]) %}
                   {% for item in raw %}
-                    {% set key = item | string | trim | lower %}
+                    {% set key = item | string | trim | lower | regex_replace("^(w|we|na|do|bez|oprócz|oprocz)\\s+", "") | trim %}
                     {% if key in room_map and room_map[key] not in ns.ids %}
                       {% set ns.ids = ns.ids + [room_map[key]] %}
                     {% elif key in all_rooms and key not in ns.ids %}
@@ -1138,6 +1156,114 @@ in
             };
           };
           sequence = [
+            {
+              variables = {
+                valid_room_keys = [
+                  "moj_pokoj"
+                  "mój pokój"
+                  "moj pokoj"
+                  "moim pokoju"
+                  "mojego pokoju"
+                  "biuro"
+                  "biurze"
+                  "biura"
+                  "kuchnia"
+                  "kuchni"
+                  "kuchnię"
+                  "kuchnie"
+                  "lazienka"
+                  "łazienka"
+                  "łazience"
+                  "łazienkę"
+                  "łazienki"
+                  "lazience"
+                  "lazienke"
+                  "salon"
+                  "salonie"
+                  "salonu"
+                  "przedpokoj"
+                  "przedpokój"
+                  "przedpokoju"
+                  "korytarz"
+                  "korytarzu"
+                  "hol"
+                  "holu"
+                  "sypialnia"
+                  "sypialni"
+                  "sypialnię"
+                  "sypialnie"
+                  "pokój kota"
+                  "pokoju kota"
+                  "pokoj kota"
+                ];
+                whole_home_keys = [
+                  "all"
+                  "cały dom"
+                  "caly dom"
+                  "całe mieszkanie"
+                  "cale mieszkanie"
+                  "wszędzie"
+                  "wszedzie"
+                  "wszystkie"
+                ];
+                raw_rooms_list = ''
+                  {% set raw = rooms if (rooms is iterable and rooms is not string) else (rooms | default("") | string).split(",") %}
+                  {% set ns = namespace(items=[]) %}
+                  {% for item in raw %}
+                    {% set k = item | string | trim | lower | regex_replace("^(w|we|na|do)\\s+", "") | trim %}
+                    {% if k | length > 0 %}
+                      {% set ns.items = ns.items + [k] %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ ns.items }}
+                '';
+              };
+            }
+            {
+              variables = {
+                unknown_rooms = ''
+                  {% set ns = namespace(bad=[]) %}
+                  {% for k in raw_rooms_list %}
+                    {% if (k not in valid_room_keys) and (k not in whole_home_keys) %}
+                      {% set ns.bad = ns.bad + [k] %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ ns.bad }}
+                '';
+                has_valid_room = ''
+                  {% set ns = namespace(ok=false) %}
+                  {% for k in raw_rooms_list %}
+                    {% if (k in valid_room_keys) or (k in whole_home_keys) %}
+                      {% set ns.ok = true %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ ns.ok }}
+                '';
+              };
+            }
+            {
+              # Refuse to silently vacuum the entire apartment when the caller
+              # explicitly asked for a room name that does not exist on the map.
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ (raw_rooms_list | length > 0) and (not has_valid_room) }}";
+                }
+              ];
+              "then" = [
+                {
+                  variables.result = {
+                    ok = false;
+                    unknown_rooms = "{{ unknown_rooms }}";
+                    message = "Nie rozpoznaję pokoju: {{ unknown_rooms | join(', ') }}. Dostępne pokoje to: mój pokój (biuro), kuchnia, łazienka, salon, przedpokój i sypialnia (pokój kota).";
+                  };
+                }
+                {
+                  stop = "Nieznany pokój";
+                  response_variable = "result";
+                }
+              ];
+            }
             {
               # Non-blocking launch so delayed jobs return immediately and allow
               # another tool (e.g. Spotify, climate) to run in the same voice command.
@@ -1770,6 +1896,7 @@ in
                     | map(attribute="entity_id")
                     | list }}
                 '';
+                spotify_players = "{{ states.media_player | selectattr('entity_id', 'match', '^media_player\\.spotify') | rejectattr('state', 'in', ['unavailable', 'unknown']) | map(attribute='entity_id') | list }}";
                 playing_players = "{{ states.media_player | selectattr('state', 'eq', 'playing') | map(attribute='entity_id') | list }}";
                 paused_players = "{{ states.media_player | selectattr('state', 'eq', 'paused') | map(attribute='entity_id') | list }}";
               };
@@ -1783,6 +1910,8 @@ in
                     {% set airplay_mac = all_ma | select('search', '(?i)(mac_mini|macbook|imac|airplay)') | list %}
                     {% set web_mac = all_ma | select('search', '(?i)(mac|chrome)') | list %}
                     {{ airplay_mac if (airplay_mac | length > 0) else web_mac }}
+                  {% elif raw_device is search('iphone|ajfon|telefon') %}
+                    {{ spotify_players }}
                   {% elif raw_device is search('laptop') %}
                     {{ all_ma | select('search', '(?i)laptop') | list }}
                   {% elif cmd in ['play', 'resume'] %}
@@ -1980,6 +2109,11 @@ in
             {
               action = "script.steruj_muzyka";
               data.command = "pause";
+              response_variable = "res";
+            }
+            {
+              stop = "";
+              response_variable = "res";
             }
           ];
         };
@@ -2086,7 +2220,7 @@ in
           };
         };
         ClimateSetTempArea = {
-          speech.text = "Włączam klimatyzację {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }} na {{ temperature }} stopni";
+          speech.text = "{% set t = temperature | int %}{% set unit = 'stopnie' if (t % 10 in [2, 3, 4] and t not in [12, 13, 14]) else 'stopni' %}Włączam klimatyzację {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }} na {{ t }} {{ unit }}";
           action = {
             action = "script.steruj_klimatyzacja";
             data = {
@@ -2098,7 +2232,7 @@ in
           };
         };
         ClimateSetTemp = {
-          speech.text = "Włączam klimatyzację na {{ temperature }} stopni";
+          speech.text = "{% set t = temperature | int %}{% set unit = 'stopnie' if (t % 10 in [2, 3, 4] and t not in [12, 13, 14]) else 'stopni' %}Włączam klimatyzację na {{ t }} {{ unit }}";
           action = {
             action = "script.steruj_klimatyzacja";
             data = {
@@ -2487,6 +2621,7 @@ in
       "spotify_connect"
       "airplay"
       "chromecast"
+      "dlna"
       "snapcast"
       "sendspin"
       "hass_players"
@@ -2510,7 +2645,7 @@ in
       Group = "users";
       SupplementaryGroups = [ "audio" ];
       Environment = "XDG_RUNTIME_DIR=/run/user/1000";
-      ExecStart = "${pkgs.snapcast}/bin/snapclient --player pipewire --hostID laptop-speakers tcp://127.0.0.1:1704";
+      ExecStart = "${pkgs.snapcast}/bin/snapclient --player pipewire --hostID laptop-speakers --logfilter *:warning tcp://127.0.0.1:1704";
       Restart = "always";
       RestartSec = 5;
     };
@@ -2580,19 +2715,39 @@ in
                 self.pre_roll = collections.deque(maxlen=14)  # ~450 ms before speech
                 self.speech_buf = bytearray()
                 self.in_speech = False
+                self.speech_onset_frames = 0
                 self.silence_frames = 0
                 self.frames_since_check = 0
                 self.audio_timestamp = 0
                 self.detected = False
                 self.last_detected = 0.0
+                self._check_task = None
+                self._pending_audio = None
+                self._write_lock = asyncio.Lock()
+
+            async def _safe_write_event(self, event: Event) -> None:
+                async with self._write_lock:
+                    await self.write_event(event)
+
+            async def disconnect(self) -> None:
+                self._pending_audio = None
+                if self._check_task is not None and not self._check_task.done():
+                    self._check_task.cancel()
+                    try:
+                        await self._check_task
+                    except asyncio.CancelledError:
+                        pass
+                await super().disconnect()
 
             def _reset_buffers(self):
                 self.pcm_remainder.clear()
                 self.pre_roll.clear()
                 self.speech_buf.clear()
                 self.in_speech = False
+                self.speech_onset_frames = 0
                 self.silence_frames = 0
                 self.frames_since_check = 0
+                self._pending_audio = None
                 self.vad.reset()
 
             def _transcribe_sync(self, raw_pcm: bytes) -> str:
@@ -2600,7 +2755,8 @@ in
                 if len(samples) < SAMPLE_RATE // 3:
                     return ""
                 peak = float(np.max(np.abs(samples)))
-                if peak < 0.003:
+                rms = float(np.sqrt(np.mean(samples * samples)))
+                if peak < 0.004 or rms < 0.002:
                     return ""
                 # Normalize quiet far-field microphone audio before Whisper.
                 samples = samples * min(0.8 / peak, 25.0)
@@ -2618,9 +2774,11 @@ in
                 return " ".join(s.text for s in segs).strip()
 
             async def _check_buffer(self, raw_pcm: bytes) -> bool:
-                if time.monotonic() - self.last_detected < self.refractory_seconds:
+                if self.detected or (time.monotonic() - self.last_detected < self.refractory_seconds):
                     return False
                 async with self.model_lock:
+                    if self.detected or (time.monotonic() - self.last_detected < self.refractory_seconds):
+                        return False
                     text = await asyncio.to_thread(self._transcribe_sync, raw_pcm)
                 if not text:
                     return False
@@ -2629,26 +2787,52 @@ in
                     self.last_detected = time.monotonic()
                     self.detected = True
                     _LOGGER.info("Detected wake word %s in %r", self.wake_name, text)
-                    await self.write_event(
+                    await self._safe_write_event(
                         Detection(name=self.wake_name, timestamp=self.audio_timestamp).event()
                     )
                     self._reset_buffers()
                     return True
                 return False
 
+            def _enqueue_check(self, raw_pcm: bytes) -> None:
+                # Run Whisper in a single background task so handle_event never
+                # blocks Describe polls (avoids wyoming-satellite info timeouts)
+                # or builds a multi-second audio queue during long speech.
+                self._pending_audio = raw_pcm
+                if self._check_task is None or self._check_task.done():
+                    self._check_task = asyncio.create_task(self._drain_checks())
+
+            async def _drain_checks(self) -> None:
+                try:
+                    while self._pending_audio is not None and not self.detected:
+                        buf = self._pending_audio
+                        self._pending_audio = None
+                        await self._check_buffer(buf)
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    _LOGGER.exception("Wake-word transcription task failed")
+
             async def _process_frame(self, frame: bytes):
                 prob = self.vad.process_chunk(frame)
-                is_speech = prob >= 0.35
+                is_speech = prob >= 0.45
 
                 if not self.in_speech:
                     self.pre_roll.append(frame)
                     if is_speech:
-                        self.in_speech = True
-                        self.silence_frames = 0
-                        self.frames_since_check = 0
-                        self.speech_buf.clear()
-                        for old in self.pre_roll:
-                            self.speech_buf.extend(old)
+                        self.speech_onset_frames += 1
+                        # Require 3 consecutive speech frames (~96 ms) so brief
+                        # fan/room clicks do not spin up Whisper on silence.
+                        if self.speech_onset_frames >= 3:
+                            self.in_speech = True
+                            self.speech_onset_frames = 0
+                            self.silence_frames = 0
+                            self.frames_since_check = 0
+                            self.speech_buf.clear()
+                            for old in self.pre_roll:
+                                self.speech_buf.extend(old)
+                    else:
+                        self.speech_onset_frames = 0
                     return
 
                 self.speech_buf.extend(frame)
@@ -2671,7 +2855,7 @@ in
                         self.in_speech = False
                         self.silence_frames = 0
                         self.frames_since_check = 0
-                        await self._check_buffer(audio_copy)
+                        self._enqueue_check(audio_copy)
                     else:
                         self.speech_buf.clear()
                         self.in_speech = False
@@ -2680,7 +2864,7 @@ in
                 # Long continuous speech ("Hej Bob, poodkurzaj...") -> check every ~1.2 s.
                 elif self.frames_since_check >= 38 and len(self.speech_buf) >= int(SAMPLE_RATE * 2 * 1.4):
                     self.frames_since_check = 0
-                    await self._check_buffer(bytes(self.speech_buf))
+                    self._enqueue_check(bytes(self.speech_buf))
 
             async def handle_event(self, event: Event) -> bool:
                 if Describe.is_type(event.type):
@@ -2712,7 +2896,7 @@ in
                             )
                         ]
                     )
-                    await self.write_event(info.event())
+                    await self._safe_write_event(info.event())
                     return True
 
                 if Detect.is_type(event.type):
@@ -2738,10 +2922,12 @@ in
                     return True
 
                 if AudioStop.is_type(event.type):
+                    if self._check_task is not None and not self._check_task.done():
+                        await self._check_task
                     if not self.detected and len(self.speech_buf) >= int(SAMPLE_RATE * 2 * 0.4):
                         await self._check_buffer(bytes(self.speech_buf))
                     if not self.detected:
-                        await self.write_event(NotDetected().event())
+                        await self._safe_write_event(NotDetected().event())
                     self._reset_buffers()
                     self.detected = False
                     return True
@@ -2759,6 +2945,7 @@ in
             args = parser.parse_args()
 
             logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
+            logging.getLogger("faster_whisper").setLevel(logging.WARNING)
             model = WhisperModel(
                 "tiny",
                 device="cpu",
