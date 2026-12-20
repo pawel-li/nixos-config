@@ -1666,13 +1666,86 @@ in
             }
           ];
         };
+        odtworz_spotify_wykonaj = {
+          alias = "Odtwórz Spotify (wykonanie)";
+          mode = "parallel";
+          max = 5;
+          sequence = [
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ delay_minutes | default(0) | int(0) > 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  delay.minutes = "{{ delay_minutes | int(0) }}";
+                }
+              ];
+            }
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ use_ma | default(true) | bool(true) }}";
+                }
+              ];
+              "then" = [
+                {
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ state_attr(player, 'volume_level') is none or (state_attr(player, 'volume_level') | float(0)) < 0.05 }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "media_player.volume_set";
+                      continue_on_error = true;
+                      target.entity_id = "{{ player }}";
+                      data.volume_level = 0.65;
+                    }
+                  ];
+                }
+                {
+                  action = "music_assistant.play_media";
+                  target.entity_id = "{{ player }}";
+                  data = {
+                    media_id = "{{ query }}";
+                    media_type = "{{ media_type | default('playlist') }}";
+                    enqueue = "replace";
+                    radio_mode = "{{ (media_type | default('playlist')) in ['track', 'artist'] }}";
+                  };
+                }
+              ];
+              "else" = [
+                {
+                  action = "media_player.select_source";
+                  target.entity_id = "{{ player }}";
+                  data.source = "{{ source }}";
+                }
+                {
+                  action = "media_player.play_media";
+                  target.entity_id = "{{ player }}";
+                  data = {
+                    media_content_type = "{{ media_type | default('playlist') }}";
+                    media_content_id = "{{ query }}";
+                  };
+                }
+              ];
+            }
+          ];
+        };
         odtworz_spotify = {
           alias = "Odtwórz Spotify";
-          description = "Włącza muzykę, playlistę, wykonawcę lub gatunek na Spotify przez Music Assistant (np. jazz, rock, chill) na wybranym urządzeniu (domyślnie laptop; obsługuje też mac, telewizor/tv, iphone). Użyj tego skryptu zawsze, gdy użytkownik prosi o włączenie muzyki lub playlisty.";
+          description = "Włącza muzykę, playlistę, wykonawcę lub gatunek na Spotify przez Music Assistant (np. jazz, świąteczna muzyka, rock, chill) teraz lub z opóźnieniem delay_minutes, na wybranym urządzeniu (domyślnie laptop; obsługuje też mac, telewizor/tv, iphone). Użyj tego skryptu ZAWSZE, gdy użytkownik prosi o włączenie muzyki lub playlisty — nawet jeśli nie wymieni słowa 'Spotify'.";
+          mode = "parallel";
+          max = 5;
           fields = {
             query = {
               name = "Muzyka lub playlista";
-              description = "Czego szukać na Spotify (np. jazz, rock, chill, Miles Davis).";
+              description = "Czego szukać na Spotify (np. jazz, świąteczna muzyka, rock, chill, Miles Davis).";
               required = true;
               selector.text = { };
             };
@@ -1688,6 +1761,16 @@ in
               default = "laptop";
               selector.text = { };
             };
+            delay_minutes = {
+              name = "Opóźnienie w minutach";
+              description = "Za ile minut włączyć muzykę (0 = teraz, 10 = za 10 minut, 60 = za godzinę).";
+              default = 0;
+              selector.number = {
+                min = 0;
+                max = 1440;
+                step = 1;
+              };
+            };
           };
           sequence = [
             {
@@ -1695,12 +1778,14 @@ in
                 clean_query = ''
                   {% set q = (query | default("") | string | trim) %}
                   {% set cleaned = q
-                    | regex_replace("(?i)\\b(na\\s+spotify|w\\s+spotify|spotify|playlist[aęey]|teraz|od\\s+razu|muzyk[aęei]|na\\s+macu|na\\s+maku|na\\s+macbooku|na\\s+komputerze|na\\s+telewizorze|na\\s+tv|na\\s+philipsie|na\\s+laptopie|na\\s+iphonie|na\\s+ajfonie|na\\s+telefonie)\\b", "")
+                    | regex_replace("(?i)\\b(na\\s+spotify|w\\s+spotify|spotify|playlist[aęey]|teraz|od\\s+razu|na\\s+macu|na\\s+maku|na\\s+macbooku|na\\s+komputerze|na\\s+telewizorze|na\\s+tv|na\\s+philipsie|na\\s+laptopie|na\\s+iphonie|na\\s+ajfonie|na\\s+telefonie)\\b", "")
+                    | regex_replace("(?i)^muzyk[aęei]\\s+", "")
                     | regex_replace("\\s+", " ") | trim %}
                   {{ cleaned if (cleaned | length > 0) else q }}
                 '';
                 raw_type = "{{ media_type | default('playlist') | string | trim | lower }}";
                 raw_device = "{{ target_device | default('laptop') | string | trim | lower }}";
+                delay_num = "{{ delay_minutes | default(0) | int(0) }}";
                 all_ma = ''
                   {{ states.media_player
                     | selectattr("attributes.mass_player_type", "defined")
@@ -1772,32 +1857,55 @@ in
               ];
               "then" = [
                 {
-                  # Guard against Snapcast/Cast players reporting None or 0% volume
-                  # while idle/after a restart so voice Spotify playback is audible.
                   "if" = [
                     {
                       condition = "template";
-                      value_template = "{{ state_attr(selected_ma[0], 'volume_level') is none or (state_attr(selected_ma[0], 'volume_level') | float(0)) < 0.05 }}";
+                      value_template = "{{ delay_num > 0 }}";
                     }
                   ];
                   "then" = [
                     {
-                      action = "media_player.volume_set";
-                      continue_on_error = true;
-                      target.entity_id = "{{ selected_ma[0] }}";
-                      data.volume_level = 0.65;
+                      action = "script.turn_on";
+                      target.entity_id = "script.odtworz_spotify_wykonaj";
+                      data.variables = {
+                        use_ma = true;
+                        player = "{{ selected_ma[0] }}";
+                        query = "{{ clean_query }}";
+                        media_type = "{{ clean_type }}";
+                        delay_minutes = "{{ delay_num }}";
+                      };
                     }
                   ];
-                }
-                {
-                  action = "music_assistant.play_media";
-                  target.entity_id = "{{ selected_ma[0] }}";
-                  data = {
-                    media_id = "{{ clean_query }}";
-                    media_type = "{{ clean_type }}";
-                    enqueue = "replace";
-                    radio_mode = "{{ clean_type in ['track', 'artist'] }}";
-                  };
+                  "else" = [
+                    {
+                      # Guard against Snapcast/Cast players reporting None or 0% volume
+                      # while idle/after a restart so voice Spotify playback is audible.
+                      "if" = [
+                        {
+                          condition = "template";
+                          value_template = "{{ state_attr(selected_ma[0], 'volume_level') is none or (state_attr(selected_ma[0], 'volume_level') | float(0)) < 0.05 }}";
+                        }
+                      ];
+                      "then" = [
+                        {
+                          action = "media_player.volume_set";
+                          continue_on_error = true;
+                          target.entity_id = "{{ selected_ma[0] }}";
+                          data.volume_level = 0.65;
+                        }
+                      ];
+                    }
+                    {
+                      action = "music_assistant.play_media";
+                      target.entity_id = "{{ selected_ma[0] }}";
+                      data = {
+                        media_id = "{{ clean_query }}";
+                        media_type = "{{ clean_type }}";
+                        enqueue = "replace";
+                        radio_mode = "{{ clean_type in ['track', 'artist'] }}";
+                      };
+                    }
+                  ];
                 }
                 {
                   variables.result = {
@@ -1806,6 +1914,7 @@ in
                     device = "{{ wanted_device | trim }}";
                     query = "{{ clean_query }}";
                     media_type = "{{ clean_type }}";
+                    delay_minutes = "{{ delay_num }}";
                   };
                 }
                 {
@@ -1823,17 +1932,41 @@ in
                   ];
                   "then" = [
                     {
-                      action = "media_player.select_source";
-                      target.entity_id = "{{ spotify_players[0] }}";
-                      data.source = "{{ selected_spotify_source[0] }}";
-                    }
-                    {
-                      action = "media_player.play_media";
-                      target.entity_id = "{{ spotify_players[0] }}";
-                      data = {
-                        media_content_type = "{{ clean_type }}";
-                        media_content_id = "{{ clean_query }}";
-                      };
+                      "if" = [
+                        {
+                          condition = "template";
+                          value_template = "{{ delay_num > 0 }}";
+                        }
+                      ];
+                      "then" = [
+                        {
+                          action = "script.turn_on";
+                          target.entity_id = "script.odtworz_spotify_wykonaj";
+                          data.variables = {
+                            use_ma = false;
+                            player = "{{ spotify_players[0] }}";
+                            source = "{{ selected_spotify_source[0] }}";
+                            query = "{{ clean_query }}";
+                            media_type = "{{ clean_type }}";
+                            delay_minutes = "{{ delay_num }}";
+                          };
+                        }
+                      ];
+                      "else" = [
+                        {
+                          action = "media_player.select_source";
+                          target.entity_id = "{{ spotify_players[0] }}";
+                          data.source = "{{ selected_spotify_source[0] }}";
+                        }
+                        {
+                          action = "media_player.play_media";
+                          target.entity_id = "{{ spotify_players[0] }}";
+                          data = {
+                            media_content_type = "{{ clean_type }}";
+                            media_content_id = "{{ clean_query }}";
+                          };
+                        }
+                      ];
                     }
                     {
                       variables.result = {
@@ -1841,6 +1974,7 @@ in
                         player = "{{ spotify_players[0] }}";
                         source = "{{ selected_spotify_source[0] }}";
                         query = "{{ clean_query }}";
+                        delay_minutes = "{{ delay_num }}";
                       };
                     }
                     {
@@ -1880,11 +2014,11 @@ in
         };
         steruj_muzyka = {
           alias = "Steruj muzyką";
-          description = "Steruje aktualnym odtwarzaniem muzyki: następna piosenka (next), poprzednia piosenka (previous), pauza (pause), wznów (play), głośniej (volume_up), ciszej (volume_down), konkretna głośność (volume_set + volume_percent), wycisz (mute), odcisz (unmute).";
+          description = "Steruje aktualnym lub zaplanowanym odtwarzaniem muzyki: następna piosenka (next), poprzednia piosenka (previous), pauza (pause), wznów (play), głośniej (volume_up), ciszej (volume_down), konkretna głośność (volume_set + volume_percent), wycisz (mute), odcisz (unmute), anuluj zaplanowaną muzykę (cancel_scheduled).";
           fields = {
             command = {
               name = "Komenda";
-              description = "Jedna z: next, previous, pause, play, volume_up, volume_down, volume_set, mute, unmute.";
+              description = "Jedna z: next, previous, pause, play, volume_up, volume_down, volume_set, mute, unmute, cancel_scheduled.";
               required = true;
               selector.text = { };
             };
@@ -1955,6 +2089,30 @@ in
                   {% endif %}
                 '';
               };
+            }
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ cmd in ['cancel_scheduled', 'anuluj', 'cancel'] }}";
+                }
+              ];
+              "then" = [
+                {
+                  action = "script.turn_off";
+                  target.entity_id = "script.odtworz_spotify_wykonaj";
+                }
+                {
+                  variables.result = {
+                    ok = true;
+                    command = "cancel_scheduled";
+                  };
+                }
+                {
+                  stop = "";
+                  response_variable = "result";
+                }
+              ];
             }
             {
               "if" = [
