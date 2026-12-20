@@ -381,6 +381,12 @@ back.
   signed out (its log says `Spotify playback authorization required`). Open
   <http://music.laptop.local> → Settings → Music providers → Spotify and sign
   in to Spotify again.
+- **Spotify on the phone vs. Bob:** one Spotify account plays in one place at a
+  time. When Bob starts music while the phone still holds the account, Music
+  Assistant can lose the first start (`Spotify plays elsewhere now, stopping
+  queue` in its log), so Bob starts it once more and takes the account over.
+  Starting music on the phone while Bob plays moves the account to the phone and
+  Bob stops; only a second Spotify account in Music Assistant avoids that.
 - **"Na Macu" / "Nie widzę teraz odtwarzacza Mac":** the Mac plays through its
   AirPlay receiver. On the Mac: System Settings → General → AirDrop & Handoff
   → AirPlay Receiver on, *Allow AirPlay for: Anyone on the same network*.

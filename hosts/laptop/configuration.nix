@@ -1901,6 +1901,54 @@ in
                   continue_on_timeout = true;
                 }
                 {
+                  # Spotify plays one stream per account: ask once more so the
+                  # newest start takes it over from the phone.
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ not is_state(player, 'playing') }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "music_assistant.play_media";
+                      continue_on_error = true;
+                      target.entity_id = "{{ player }}";
+                      data = {
+                        media_id = "{{ query }}";
+                        media_type = "{{ media_type | default('playlist') }}";
+                        enqueue = "replace";
+                        radio_mode = "{{ (media_type | default('playlist')) in ['track', 'artist'] }}";
+                      };
+                    }
+                    {
+                      wait_template = "{{ is_state(player, 'playing') }}";
+                      timeout = "00:00:15";
+                      continue_on_timeout = true;
+                    }
+                  ];
+                }
+                {
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ is_state(player, 'playing') }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "script.turn_on";
+                      target.entity_id = "script.spotify_przejmij_konto";
+                      data.variables = {
+                        player = "{{ player }}";
+                        query = "{{ query }}";
+                        media_type = "{{ media_type | default('playlist') }}";
+                        label = "{{ label | default(query) }}";
+                      };
+                    }
+                  ];
+                }
+                {
                   # A delayed start has nobody waiting for an answer, so say it.
                   "if" = [
                     {
@@ -1934,6 +1982,67 @@ in
                     media_content_type = "{{ media_type | default('playlist') }}";
                     media_content_id = "{{ query }}";
                   };
+                }
+              ];
+            }
+          ];
+        };
+        spotify_przejmij_konto = {
+          alias = "Spotify: przejmij konto od telefonu";
+          # Internal, not exposed to Assist. Music Assistant stops its queue when
+          # the Spotify account starts playing on another device; right after
+          # Bob's start that is the phone still holding the account, so start
+          # once more (the newest start wins) and say so if that fails too.
+          mode = "parallel";
+          max = 5;
+          sequence = [
+            {
+              wait_template = "{{ not is_state(player, 'playing') }}";
+              timeout = "00:00:12";
+              continue_on_timeout = true;
+            }
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ wait.completed }}";
+                }
+              ];
+              "then" = [
+                {
+                  action = "music_assistant.play_media";
+                  continue_on_error = true;
+                  target.entity_id = "{{ player }}";
+                  data = {
+                    media_id = "{{ query }}";
+                    media_type = "{{ media_type }}";
+                    enqueue = "replace";
+                    radio_mode = "{{ media_type in ['track', 'artist'] }}";
+                  };
+                }
+                {
+                  wait_template = "{{ is_state(player, 'playing') }}";
+                  timeout = "00:00:15";
+                  continue_on_timeout = true;
+                }
+                {
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ not is_state(player, 'playing') }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "assist_satellite.announce";
+                      continue_on_error = true;
+                      target.entity_id = "assist_satellite.laptop";
+                      data = {
+                        message = "Muzyka zgasła, bo Spotify gra teraz na innym urządzeniu. Jedno konto Spotify gra tylko w jednym miejscu naraz.";
+                        preannounce = false;
+                      };
+                    }
+                  ];
                 }
               ];
             }
@@ -2181,7 +2290,57 @@ in
                       continue_on_timeout = true;
                     }
                     {
+                      # Spotify plays one stream per account. While the phone
+                      # still holds it, Music Assistant can lose the first start;
+                      # the newest start takes the account over, so ask once more.
+                      "if" = [
+                        {
+                          condition = "template";
+                          value_template = "{{ not is_state(selected_ma[0], 'playing') }}";
+                        }
+                      ];
+                      "then" = [
+                        {
+                          action = "music_assistant.play_media";
+                          continue_on_error = true;
+                          target.entity_id = "{{ selected_ma[0] }}";
+                          data = {
+                            media_id = "{{ pick.uri }}";
+                            media_type = "{{ pick.type }}";
+                            enqueue = "replace";
+                            radio_mode = "{{ pick.type in ['track', 'artist'] }}";
+                          };
+                        }
+                        {
+                          wait_template = "{{ is_state(selected_ma[0], 'playing') }}";
+                          timeout = "00:00:15";
+                          continue_on_timeout = true;
+                        }
+                      ];
+                    }
+                    {
                       variables.playing = "{{ is_state(selected_ma[0], 'playing') }}";
+                    }
+                    {
+                      # It can also lose the account a few seconds after starting.
+                      "if" = [
+                        {
+                          condition = "template";
+                          value_template = "{{ playing }}";
+                        }
+                      ];
+                      "then" = [
+                        {
+                          action = "script.turn_on";
+                          target.entity_id = "script.spotify_przejmij_konto";
+                          data.variables = {
+                            player = "{{ selected_ma[0] }}";
+                            query = "{{ pick.uri }}";
+                            media_type = "{{ pick.type }}";
+                            label = "{{ pick.name }}";
+                          };
+                        }
+                      ];
                     }
                   ];
                 }
@@ -2195,7 +2354,7 @@ in
                     uri = "{{ pick.uri }}";
                     media_type = "{{ pick.type }}";
                     delay_minutes = "{{ delay_num }}";
-                    message = "{% if delay_num > 0 %}Za {{ delay_num }} min włączę {{ pick.name }}.{% elif playing %}Gra {{ pick.name }}.{% else %}Znalazłem {{ pick.name }}, ale Music Assistant nie zaczął grać. Sprawdź połączenie ze Spotify w Music Assistant.{% endif %}";
+                    message = "{% if delay_num > 0 %}Za {{ delay_num }} min włączę {{ pick.name }}.{% elif playing %}Gra {{ pick.name }}.{% else %}Znalazłem {{ pick.name }}, ale Music Assistant nie zaczął grać. Jeśli Spotify gra na telefonie, zatrzymaj je tam, bo jedno konto gra tylko w jednym miejscu.{% endif %}";
                   };
                 }
                 {
