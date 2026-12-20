@@ -1770,6 +1770,23 @@ in
               ];
               "then" = [
                 {
+                  # Guard against Snapcast/Cast players reporting 0% volume after
+                  # a restart so voice-triggered Spotify playback is always audible.
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ state_attr(selected_ma[0], 'volume_level') is not none and (state_attr(selected_ma[0], 'volume_level') | float(0)) < 0.05 }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "media_player.volume_set";
+                      target.entity_id = "{{ selected_ma[0] }}";
+                      data.volume_level = 0.65;
+                    }
+                  ];
+                }
+                {
                   action = "music_assistant.play_media";
                   target.entity_id = "{{ selected_ma[0] }}";
                   data = {
@@ -2977,7 +2994,13 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      environment.HF_HOME = "/tmp";
+      environment = {
+        HF_HOME = "/tmp";
+        # pysilero-vad uses ggml-cpu linked against libgomp; passive wait avoids
+        # GNU OpenMP busy-spinning ~40-120% CPU between 32 ms VAD frames.
+        OMP_WAIT_POLICY = "PASSIVE";
+        GOMP_SPINCOUNT = "0";
+      };
       serviceConfig = {
         DynamicUser = true;
         User = "wyoming-bob-wake";
