@@ -252,8 +252,10 @@ in
       # Gree AC discovery broadcasts to 255.255.255.255:7000; conntrack does not
       # match unicast replies from source port 7000 to a broadcast packet.
       iptables -w -A nixos-fw -i wl+ -p udp --sport 7000 -j nixos-fw-accept
-      # Music Assistant AirPlay streams use UDP ephemeral ports on the Wi-Fi.
+      # Music Assistant AirPlay (UDP), Snapcast streams, and librespot Spotify
+      # Connect pairing (TCP) use ephemeral ports on the home Wi-Fi.
       iptables -w -A nixos-fw -i wl+ -p udp --dport 32768:65535 -j nixos-fw-accept
+      iptables -w -A nixos-fw -i wl+ -p tcp --dport 32768:65535 -j nixos-fw-accept
       iptables -w -A nixos-fw -i wl+ -p udp --dport 443 -j REJECT
       iptables -w -A nixos-fw -i docker0 -p tcp -m multiport --dports 53,80,3000 -j nixos-fw-accept
       iptables -w -A nixos-fw -i docker0 -p udp --dport 53 -j nixos-fw-accept
@@ -1770,17 +1772,18 @@ in
               ];
               "then" = [
                 {
-                  # Guard against Snapcast/Cast players reporting 0% volume after
-                  # a restart so voice-triggered Spotify playback is always audible.
+                  # Guard against Snapcast/Cast players reporting None or 0% volume
+                  # while idle/after a restart so voice Spotify playback is audible.
                   "if" = [
                     {
                       condition = "template";
-                      value_template = "{{ state_attr(selected_ma[0], 'volume_level') is not none and (state_attr(selected_ma[0], 'volume_level') | float(0)) < 0.05 }}";
+                      value_template = "{{ state_attr(selected_ma[0], 'volume_level') is none or (state_attr(selected_ma[0], 'volume_level') | float(0)) < 0.05 }}";
                     }
                   ];
                   "then" = [
                     {
                       action = "media_player.volume_set";
+                      continue_on_error = true;
                       target.entity_id = "{{ selected_ma[0] }}";
                       data.volume_level = 0.65;
                     }
@@ -1793,7 +1796,7 @@ in
                     media_id = "{{ clean_query }}";
                     media_type = "{{ clean_type }}";
                     enqueue = "replace";
-                    radio_mode = true;
+                    radio_mode = "{{ clean_type in ['track', 'artist'] }}";
                   };
                 }
                 {
@@ -2588,73 +2591,54 @@ in
     };
 
   # Music Assistant: music server & Spotify bridge for Home Assistant, at
-  # http://music.laptop.local. Connects to Spotify with built-in PKCE OAuth
-  # (no Developer App needed), supports free-text playlist/track searches from
-  # voice commands ("włącz jazz teraz na Spotify"), streams to AirPlay speakers
-  # on the home Wi-Fi, and plays directly out of the laptop's speakers via the
-  # local Snapcast client below.
-  services.music-assistant = {
-    enable = true;
-    # Backport upstream Music Assistant fix: Spotify's /api/token refresh
-    # endpoint omits "refresh_token" when the existing token is not rotated,
-    # causing provider save/login in 2.8.7 to raise KeyError('refresh_token').
-    package = lib.makeOverridable (
-      args:
-      (pkgs.music-assistant.override args).overridePythonAttrs (old: {
-        doCheck = false;
-        postPatch = (old.postPatch or "") + ''
-          python3 - << 'PY'
-          from pathlib import Path
-          p = Path("music_assistant/providers/spotify/helpers.py")
-          src = p.read_text()
-          target = '            auth_info["expires_at"] = int(auth_info["expires_in"] + time.time())\n            return auth_info'
-          replacement = (
-              '            auth_info["expires_at"] = int(auth_info["expires_in"] + time.time())\n'
-              '            auth_info.setdefault("refresh_token", refresh_token)\n'
-              '            return auth_info'
-          )
-          assert target in src, "Spotify helpers.py patch anchor not found"
-          p.write_text(src.replace(target, replacement, 1))
-
-          # Avoid aiohttp "Can not decode content-encoding: zstd" on Spotify API sync
-          p2 = Path("music_assistant/providers/spotify/provider.py")
-          src2 = p2.read_text()
-          target2 = '        headers = {"Authorization": f"Bearer {auth_info[\'access_token\']}"}'
-          replacement2 = (
-              '        headers = {\n'
-              '            "Authorization": f"Bearer {auth_info[\'access_token\']}",\n'
-              '            "Accept-Encoding": "gzip, deflate",\n'
-              '        }'
-          )
-          assert target2 in src2, "Spotify provider.py patch anchor not found"
-          p2.write_text(src2.replace(target2, replacement2, 1))
-          PY
-        '';
-      })
-    ) { };
-    openFirewall = false;
-    providers = [
-      "spotify"
-      "spotify_connect"
-      "airplay"
-      "chromecast"
-      "dlna"
-      "snapcast"
-      "sendspin"
-      "hass_players"
-      "builtin"
+  # http://music.laptop.local. Runs the official upstream container image so it
+  # stays current with Spotify's playback auth (dedicated librespot pairing &
+  # Spotify Soloist) and includes Music Assistant's official bundled app vars,
+  # built-in Snapserver, AirPlay, Chromecast, and DLNA without Nix patches.
+  # Weekly container-updates keeps it up to date automatically.
+  virtualisation.oci-containers.containers.music-assistant = {
+    image = "ghcr.io/music-assistant/server:latest";
+    networks = [ "host" ];
+    volumes = [ "/var/lib/music-assistant-data:/data" ];
+    environment = {
+      TZ = "Europe/Warsaw";
+      LOG_LEVEL = "info";
+    };
+    extraOptions = [
+      "--cap-add=SYS_ADMIN"
+      "--cap-add=DAC_READ_SEARCH"
     ];
+  };
+  systemd.tmpfiles.settings.music-assistant-data = {
+    "/var/lib/music-assistant-data".d.mode = "0700";
+  };
+  systemd.services.music-assistant-migrate = {
+    description = "Migrate existing Music Assistant config/tokens into container data directory";
+    requiredBy = [ "docker-music-assistant.service" ];
+    before = [ "docker-music-assistant.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      mkdir -p /var/lib/music-assistant-data
+      chmod 0700 /var/lib/music-assistant-data
+      if [ ! -f /var/lib/music-assistant-data/settings.json ] && [ -f /var/lib/private/music-assistant/settings.json ]; then
+        cp -a /var/lib/private/music-assistant/. /var/lib/music-assistant-data/
+        chown -R 0:0 /var/lib/music-assistant-data
+      fi
+    '';
   };
   systemd.services.snapclient = {
     description = "Snapcast client playing Music Assistant audio on the laptop speakers";
     wantedBy = [ "multi-user.target" ];
     wants = [
       "user@1000.service"
-      "music-assistant.service"
+      "docker-music-assistant.service"
     ];
     after = [
       "user@1000.service"
-      "music-assistant.service"
+      "docker-music-assistant.service"
       "pawel-audio-group-refresh.service"
     ];
     serviceConfig = {
