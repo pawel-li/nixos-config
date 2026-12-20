@@ -381,6 +381,16 @@ back.
   signed out (its log says `Spotify playback authorization required`). Open
   <http://music.laptop.local> → Settings → Music providers → Spotify and sign
   in to Spotify again.
+- **"Na Macu" / "Nie widzę teraz odtwarzacza Mac":** the Mac plays through its
+  AirPlay receiver. On the Mac: System Settings → General → AirDrop & Handoff
+  → AirPlay Receiver on, *Allow AirPlay for: Anyone on the same network*.
+  Music Assistant then finds it as **Mac mini (Mac)** but leaves Apple devices
+  off until you enable it under Settings → Players (it becomes
+  `media_player.mac_mini_mac` in Home Assistant). If the Mac asks for an
+  AirPlay password, enter the same password in that player's settings.
+- **AC in one room doesn't react:** a Gree unit that drops off the Wi-Fi shows
+  as unavailable; Bob then names the room that didn't answer instead of saying
+  it's on. A DHCP reservation and a steady 2.4 GHz network on the router help.
 - **Check logs or tune volume:** `journalctl -fu wyoming-satellite` (or
   `wyoming-bob-wake`, `wyoming-faster-whisper-default`,
   `wyoming-piper-default`). Volume and mute follow PipeWire (`wpctl status` /

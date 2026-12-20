@@ -1586,16 +1586,22 @@ in
               };
             }
             {
+              variables = {
+                online = "{{ target_climates | select('has_value') | list }}";
+                offline = "{{ target_climates | reject('has_value') | list }}";
+              };
+            }
+            {
               "if" = [
                 {
                   condition = "template";
-                  value_template = "{{ target_climates | length > 0 }}";
+                  value_template = "{{ online | length > 0 }}";
                 }
               ];
               "then" = [
                 {
                   action = "climate.set_hvac_mode";
-                  target.entity_id = "{{ target_climates }}";
+                  target.entity_id = "{{ online }}";
                   data.hvac_mode = "{{ clean_hvac }}";
                 }
                 {
@@ -1608,7 +1614,7 @@ in
                   "then" = [
                     {
                       action = "climate.set_temperature";
-                      target.entity_id = "{{ target_climates }}";
+                      target.entity_id = "{{ online }}";
                       data.temperature = "{{ temp_num }}";
                     }
                   ];
@@ -1623,10 +1629,31 @@ in
                   "then" = [
                     {
                       action = "climate.set_fan_mode";
-                      target.entity_id = "{{ target_climates }}";
+                      target.entity_id = "{{ online }}";
                       data.fan_mode = "{{ mapped_fan }}";
                     }
                   ];
+                }
+              ];
+            }
+            {
+              # A delayed change has nobody waiting for an answer, so say
+              # which unit didn't answer (Bob already said it for "now").
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ (delay_minutes | default(0) | int(0)) > 0 and offline | length > 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  action = "assist_satellite.announce";
+                  continue_on_error = true;
+                  target.entity_id = "assist_satellite.laptop";
+                  data = {
+                    message = "Klimatyzator ({% for e in offline %}{{ (area_name(e) or state_attr(e, 'friendly_name') or e) | lower }}{{ ' i ' if not loop.last }}{% endfor %}) nie odpowiada, nie udało się go przełączyć.";
+                    preannounce = false;
+                  };
                 }
               ];
             }
@@ -1634,7 +1661,7 @@ in
         };
         steruj_klimatyzacja = {
           alias = "Steruj klimatyzacją";
-          description = "Steruje klimatyzacją Gree w konkretnym pokoju (room='salon' lub room='sypialnia') albo we wszystkich pokojach (room=''). ZASADY: (1) Samo 'włącz klimatyzację' bez temperatury = TYLKO NAWIEW (mode='fan_only'). (2) Jeśli użytkownik poda temperaturę (np. na 22 stopnie) = PRAWDZIWA KLIMATYZACJA/CHŁODZENIE (mode='cool', temperature=22; albo mode='heat' jeśli wyraźnie prosi o grzanie). (3) 'wyłącz' = mode='off'. Obsługuje opóźnienie delay_minutes. Zawsze używaj tego skryptu zamiast HassTurnOn/HassTurnOff na klimatyzacji.";
+          description = "Steruje klimatyzacją Gree w konkretnym pokoju (room='salon' lub room='sypialnia') albo we wszystkich pokojach (room=''). ZASADY: (1) Samo 'włącz klimatyzację' bez temperatury = TYLKO NAWIEW (mode='fan_only'). (2) Jeśli użytkownik poda temperaturę (np. na 22 stopnie) = PRAWDZIWA KLIMATYZACJA/CHŁODZENIE (mode='cool', temperature=22; albo mode='heat' jeśli wyraźnie prosi o grzanie). (3) 'wyłącz' = mode='off'. Obsługuje opóźnienie delay_minutes. Zawsze używaj tego skryptu zamiast HassTurnOn/HassTurnOff na klimatyzacji. Powiedz użytkownikowi treść pola message z wyniku (mówi też, który klimatyzator nie odpowiada).";
           mode = "parallel";
           max = 10;
           fields = {
@@ -1769,13 +1796,34 @@ in
               };
             }
             {
+              # A Gree unit that dropped off the Wi-Fi shows as unavailable and
+              # Home Assistant silently skips it, so say which one didn't answer
+              # instead of reporting that the AC is on.
+              variables = {
+                online = "{{ target_climates | select('has_value') | list }}";
+                offline = "{{ target_climates | reject('has_value') | list }}";
+                mode_pl = "{{ {'fan_only': 'nawiew', 'cool': 'chłodzenie', 'heat': 'grzanie', 'dry': 'osuszanie', 'auto': 'tryb automatyczny', 'off': 'wyłączenie klimatyzacji'}.get(clean_mode, clean_mode) }}";
+              };
+            }
+            {
+              variables = {
+                online_rooms = "{% for e in online %}{{ (area_name(e) or state_attr(e, 'friendly_name') or e) | lower }}{{ ' i ' if not loop.last }}{% endfor %}";
+                offline_rooms = "{% for e in offline %}{{ (area_name(e) or state_attr(e, 'friendly_name') or e) | lower }}{{ ' i ' if not loop.last }}{% endfor %}";
+                what = "{{ mode_pl }}{{ ' na ' ~ (temp_num | int) ~ (' stopnie' if ((temp_num | int) % 10 in [2, 3, 4] and (temp_num | int) % 100 not in [12, 13, 14]) else ' stopni') if (temp_num >= 16 and temp_num <= 30 and clean_mode in ['cool', 'heat', 'auto', 'dry']) else '' }}";
+              };
+            }
+            {
               variables.result = {
-                ok = true;
+                ok = "{{ delay_num > 0 or online | length > 0 }}";
                 mode = "{{ clean_mode }}";
                 room = "{{ mapped_room if (mapped_room | length > 0) else 'wszystkie' }}";
-                targets = "{{ target_climates }}";
+                targets = "{{ online }}";
+                not_responding = "{{ offline }}";
                 temperature = "{{ temp_num }}";
                 delay_minutes = "{{ delay_num }}";
+                message = ''
+                  {% if delay_num > 0 %}Zaplanowałem {{ what }} ({{ online_rooms if online_rooms else offline_rooms }}) za {{ delay_num }} min.{% if offline %} Uwaga: klimatyzator ({{ offline_rooms }}) teraz nie odpowiada.{% endif %}{% elif online %}{{ 'Wyłączam klimatyzację' if clean_mode == 'off' else 'Włączam ' ~ what }}: {{ online_rooms }}.{% if offline %} Klimatyzator ({{ offline_rooms }}) nie odpowiada, bo jest odłączony od Wi-Fi.{% endif %}{% else %}Klimatyzator ({{ offline_rooms }}) nie odpowiada, bo jest odłączony od Wi-Fi. Nic nie zmieniłem.{% endif %}
+                '';
               };
             }
             {
@@ -2679,90 +2727,154 @@ in
           };
         };
         ClimateSetTempArea = {
-          speech.text = "{% set t = temperature | int %}{% set unit = 'stopnie' if (t % 10 in [2, 3, 4] and t not in [12, 13, 14]) else 'stopni' %}Włączam klimatyzację {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }} na {{ t }} {{ unit }}";
-          action = {
-            action = "script.steruj_klimatyzacja";
-            data = {
-              mode = "cool";
-              room = "{{ room }}";
-              temperature = "{{ temperature | int }}";
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (on, or which unit did not answer).
+          speech.text = "{% if action_response is defined and action_response.message is defined %}{{ action_response.message }}{% else %}{% set t = temperature | int %}{% set unit = 'stopnie' if (t % 10 in [2, 3, 4] and t not in [12, 13, 14]) else 'stopni' %}Włączam klimatyzację {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }} na {{ t }} {{ unit }}{% endif %}";
+          action = [
+            {
+              action = "script.steruj_klimatyzacja";
+              data = {
+                mode = "cool";
+                room = "{{ room }}";
+                temperature = "{{ temperature | int }}";
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         ClimateSetTemp = {
-          speech.text = "{% set t = temperature | int %}{% set unit = 'stopnie' if (t % 10 in [2, 3, 4] and t not in [12, 13, 14]) else 'stopni' %}Włączam klimatyzację na {{ t }} {{ unit }}";
-          action = {
-            action = "script.steruj_klimatyzacja";
-            data = {
-              mode = "cool";
-              temperature = "{{ temperature | int }}";
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (on, or which unit did not answer).
+          speech.text = "{% if action_response is defined and action_response.message is defined %}{{ action_response.message }}{% else %}{% set t = temperature | int %}{% set unit = 'stopnie' if (t % 10 in [2, 3, 4] and t not in [12, 13, 14]) else 'stopni' %}Włączam klimatyzację na {{ t }} {{ unit }}{% endif %}";
+          action = [
+            {
+              action = "script.steruj_klimatyzacja";
+              data = {
+                mode = "cool";
+                temperature = "{{ temperature | int }}";
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         ClimateTurnOnDefaultArea = {
-          speech.text = "Włączam nawiew {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }}";
-          action = {
-            action = "script.steruj_klimatyzacja";
-            data = {
-              mode = "fan_only";
-              room = "{{ room }}";
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (on, or which unit did not answer).
+          speech.text = "{% if action_response is defined and action_response.message is defined %}{{ action_response.message }}{% else %}Włączam nawiew {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }}{% endif %}";
+          action = [
+            {
+              action = "script.steruj_klimatyzacja";
+              data = {
+                mode = "fan_only";
+                room = "{{ room }}";
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         ClimateTurnOnDefault = {
-          speech.text = "Włączam nawiew";
-          action = {
-            action = "script.steruj_klimatyzacja";
-            data = {
-              mode = "fan_only";
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (on, or which unit did not answer).
+          speech.text = "{% if action_response is defined and action_response.message is defined %}{{ action_response.message }}{% else %}Włączam nawiew{% endif %}";
+          action = [
+            {
+              action = "script.steruj_klimatyzacja";
+              data = {
+                mode = "fan_only";
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         ClimateSetModeArea = {
-          speech.text = "{% set m = {'fan_only': 'nawiew', 'cool': 'chłodzenie', 'heat': 'grzanie', 'dry': 'osuszanie', 'auto': 'tryb automatyczny'}.get(mode, mode) %}{% set r = {'salon': 'w salonie', 'sypialnia': 'w sypialni'}.get(room, room) %}Włączam {{ m }} {{ r }}";
-          action = {
-            action = "script.steruj_klimatyzacja";
-            data = {
-              mode = "{{ mode }}";
-              room = "{{ room }}";
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (on, or which unit did not answer).
+          speech.text = "{% if action_response is defined and action_response.message is defined %}{{ action_response.message }}{% else %}{% set m = {'fan_only': 'nawiew', 'cool': 'chłodzenie', 'heat': 'grzanie', 'dry': 'osuszanie', 'auto': 'tryb automatyczny'}.get(mode, mode) %}{% set r = {'salon': 'w salonie', 'sypialnia': 'w sypialni'}.get(room, room) %}Włączam {{ m }} {{ r }}{% endif %}";
+          action = [
+            {
+              action = "script.steruj_klimatyzacja";
+              data = {
+                mode = "{{ mode }}";
+                room = "{{ room }}";
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         ClimateTurnOffArea = {
-          speech.text = "Wyłączam klimatyzację {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }}";
-          action = {
-            action = "script.steruj_klimatyzacja";
-            data = {
-              mode = "off";
-              room = "{{ room }}";
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (on, or which unit did not answer).
+          speech.text = "{% if action_response is defined and action_response.message is defined %}{{ action_response.message }}{% else %}Wyłączam klimatyzację {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }}{% endif %}";
+          action = [
+            {
+              action = "script.steruj_klimatyzacja";
+              data = {
+                mode = "off";
+                room = "{{ room }}";
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         ClimateSetMode = {
-          speech.text = "{% set m = {'fan_only': 'nawiew', 'cool': 'chłodzenie', 'heat': 'grzanie', 'dry': 'osuszanie', 'auto': 'tryb automatyczny'}.get(mode, mode) %}Włączam {{ m }}";
-          action = {
-            action = "script.steruj_klimatyzacja";
-            data = {
-              mode = "{{ mode }}";
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (on, or which unit did not answer).
+          speech.text = "{% if action_response is defined and action_response.message is defined %}{{ action_response.message }}{% else %}{% set m = {'fan_only': 'nawiew', 'cool': 'chłodzenie', 'heat': 'grzanie', 'dry': 'osuszanie', 'auto': 'tryb automatyczny'}.get(mode, mode) %}Włączam {{ m }}{% endif %}";
+          action = [
+            {
+              action = "script.steruj_klimatyzacja";
+              data = {
+                mode = "{{ mode }}";
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         ClimateTurnOff = {
-          speech.text = "Wyłączam klimatyzację";
-          action = {
-            action = "script.steruj_klimatyzacja";
-            data = {
-              mode = "off";
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (on, or which unit did not answer).
+          speech.text = "{% if action_response is defined and action_response.message is defined %}{{ action_response.message }}{% else %}Wyłączam klimatyzację{% endif %}";
+          action = [
+            {
+              action = "script.steruj_klimatyzacja";
+              data = {
+                mode = "off";
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         CancelScheduledClimate = {
           speech.text = "Anulowano zaplanowaną klimatyzację";
