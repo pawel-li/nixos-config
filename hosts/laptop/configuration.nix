@@ -1140,7 +1140,7 @@ in
           sequence = [
             {
               # Non-blocking launch so delayed jobs return immediately and allow
-              # another tool (e.g. Spotify) to run in the same voice command.
+              # another tool (e.g. Spotify, climate) to run in the same voice command.
               action = "script.turn_on";
               target.entity_id = "script.sprzataj_dom_wykonaj";
               data.variables = {
@@ -1149,6 +1149,19 @@ in
                 without_mop = "{{ without_mop | default(false) | bool(false) }}";
                 delay_minutes = "{{ delay_minutes | default(0) | int(0) }}";
               };
+            }
+            {
+              variables.result = {
+                ok = true;
+                rooms = "{{ rooms | default('') }}";
+                exclude_rooms = "{{ exclude_rooms | default('') }}";
+                without_mop = "{{ without_mop | default(false) | bool(false) }}";
+                delay_minutes = "{{ delay_minutes | default(0) | int(0) }}";
+              };
+            }
+            {
+              stop = "";
+              response_variable = "result";
             }
           ];
         };
@@ -1164,7 +1177,10 @@ in
         };
         steruj_klimatyzacja_wykonaj = {
           alias = "Steruj klimatyzacją (wykonanie)";
-          mode = "restart";
+          # Parallel so compound multi-room or delayed AC commands (e.g. cool salon
+          # now + turn off sypialnia, or nawiew in 5 min) never cancel each other.
+          mode = "parallel";
+          max = 10;
           sequence = [
             {
               "if" = [
@@ -1205,9 +1221,6 @@ in
                   auto = "auto";
                   automatyczny = "auto";
                   automatyczne = "auto";
-                  "włącz" = "auto";
-                  wlacz = "auto";
-                  on = "auto";
                   "wyłącz" = "off";
                   wylacz = "off";
                   stop = "off";
@@ -1257,6 +1270,7 @@ in
                   salon = "salon";
                   salonie = "salon";
                   salonu = "salon";
+                  "w salonie" = "salon";
                   przedpokoj = "przedpokoj";
                   "przedpokój" = "przedpokoj";
                   przedpokoju = "przedpokoj";
@@ -1268,11 +1282,12 @@ in
                   sypialni = "sypialnia";
                   "sypialnię" = "sypialnia";
                   sypialnie = "sypialnia";
+                  "w sypialni" = "sypialnia";
                   "pokój kota" = "sypialnia";
                   "pokoju kota" = "sypialnia";
                   "pokoj kota" = "sypialnia";
                 };
-                raw_mode = "{{ mode | default('auto') | string | trim | lower }}";
+                raw_mode = "{{ mode | default('') | string | trim | lower }}";
                 raw_fan = "{{ fan_mode | default('') | string | trim | lower }}";
                 raw_room = "{{ room | default('') | string | trim | lower }}";
                 temp_num = "{{ temperature | default(0) | float(0) }}";
@@ -1280,19 +1295,34 @@ in
             }
             {
               variables = {
-                hvac_mode = "{{ mode_map[raw_mode] if raw_mode in mode_map else (raw_mode if raw_mode in ['auto', 'cool', 'dry', 'fan_only', 'heat', 'off'] else 'auto') }}";
+                # Policy: plain "włącz klimatyzację" without temperature => fan_only (nawiew);
+                # when a target temperature (16-30°C) is given (unless heat/dry/off) => cool (real AC).
+                hvac_mode = ''
+                  {% set explicit = mode_map[raw_mode] if raw_mode in mode_map else "" %}
+                  {% if explicit == 'off' %}
+                    off
+                  {% elif explicit in ['heat', 'dry'] %}
+                    {{ explicit }}
+                  {% elif temp_num >= 16 and temp_num <= 30 %}
+                    cool
+                  {% elif explicit in ['cool', 'fan_only', 'auto'] %}
+                    {{ explicit }}
+                  {% else %}
+                    fan_only
+                  {% endif %}
+                '';
                 mapped_fan = "{{ fan_map[raw_fan] if raw_fan in fan_map else '' }}";
                 mapped_room = "{{ room_map[raw_room] if raw_room in room_map else raw_room }}";
               };
             }
             {
               variables = {
+                clean_hvac = "{{ hvac_mode | trim }}";
                 target_climates = ''
                   {% if entity_id | default("") | string | trim | length > 0 and states(entity_id | string | trim) not in ["unknown", "unavailable"] %}
                     {{ [entity_id | string | trim] }}
                   {% elif mapped_room | length > 0 %}
-                    {% set area_climates = area_entities(mapped_room) | select("match", "^climate\\.") | list %}
-                    {{ area_climates if (area_climates | length > 0) else (states.climate | map(attribute="entity_id") | list) }}
+                    {{ area_entities(mapped_room) | select("match", "^climate\\.") | list }}
                   {% else %}
                     {{ states.climate | map(attribute="entity_id") | list }}
                   {% endif %}
@@ -1310,13 +1340,13 @@ in
                 {
                   action = "climate.set_hvac_mode";
                   target.entity_id = "{{ target_climates }}";
-                  data.hvac_mode = "{{ hvac_mode }}";
+                  data.hvac_mode = "{{ clean_hvac }}";
                 }
                 {
                   "if" = [
                     {
                       condition = "template";
-                      value_template = "{{ temp_num >= 16 and temp_num <= 30 and hvac_mode in ['auto', 'cool', 'heat', 'dry'] }}";
+                      value_template = "{{ temp_num >= 16 and temp_num <= 30 and clean_hvac in ['auto', 'cool', 'heat', 'dry'] }}";
                     }
                   ];
                   "then" = [
@@ -1331,7 +1361,7 @@ in
                   "if" = [
                     {
                       condition = "template";
-                      value_template = "{{ mapped_fan | length > 0 and hvac_mode != 'off' }}";
+                      value_template = "{{ mapped_fan | length > 0 and clean_hvac != 'off' }}";
                     }
                   ];
                   "then" = [
@@ -1348,25 +1378,28 @@ in
         };
         steruj_klimatyzacja = {
           alias = "Steruj klimatyzacją";
-          description = "Włącza, wyłącza lub ustawia tryb klimatyzacji (Gree) w konkretnym pokoju (np. sypialnia) albo we wszystkich pokojach, opcjonalnie z temperaturą, prędkością nawiewu lub opóźnieniem w minutach. Tryby: fan_only (wietrzenie / wentylacja / nawiew), cool (chłodzenie), heat (grzanie), dry (osuszanie), auto, off (wyłącz). Użyj tego skryptu zawsze dla poleceń klimatyzacji, nawiewu lub wietrzenia.";
+          description = "Steruje klimatyzacją Gree w konkretnym pokoju (room='salon' lub room='sypialnia') albo we wszystkich pokojach (room=''). ZASADY: (1) Samo 'włącz klimatyzację' bez temperatury = TYLKO NAWIEW (mode='fan_only'). (2) Jeśli użytkownik poda temperaturę (np. na 22 stopnie) = PRAWDZIWA KLIMATYZACJA/CHŁODZENIE (mode='cool', temperature=22; albo mode='heat' jeśli wyraźnie prosi o grzanie). (3) 'wyłącz' = mode='off'. Obsługuje opóźnienie delay_minutes. Zawsze używaj tego skryptu zamiast HassTurnOn/HassTurnOff na klimatyzacji.";
           mode = "parallel";
+          max = 10;
           fields = {
             mode = {
               name = "Tryb pracy";
-              description = "Tryb: fan_only (wietrzenie/wentylacja/nawiew), cool (chłodzenie), heat (grzanie), dry (osuszanie), auto, albo off (wyłącz).";
-              required = true;
+              description = "Tryb: fan_only (domyślnie przy 'włącz klimatyzację' bez temperatury oraz dla nawiewu/wietrzenia), cool (chłodzenie — zawsze gdy podana temperatura, np. 22 stopnie), heat (grzanie), dry (osuszanie), off (wyłącz).";
+              default = "fan_only";
               selector.text = { };
             };
             room = {
               name = "Pokój";
-              description = "Opcjonalny pokój (np. sypialnia, salon, moj_pokoj). Zostaw puste, żeby sterować wszystkimi klimatyzatorami.";
+              description = "Pokój: 'salon' albo 'sypialnia'. Zawsze podaj, jeśli użytkownik wymienił pokój! Zostaw puste tylko gdy ma dotyczyć obu klimatyzatorów.";
+              default = "";
               selector.text = { };
             };
             temperature = {
               name = "Temperatura";
-              description = "Opcjonalna docelowa temperatura w stopniach Celsjusza (16-30; pomiń dla wietrzenia/off).";
+              description = "Docelowa temperatura w stopniach Celsjusza (16-30). Podanie temperatury automatycznie włącza chłodzenie (cool), chyba że wybrano grzanie (heat).";
+              default = 0;
               selector.number = {
-                min = 16;
+                min = 0;
                 max = 30;
                 step = 1;
               };
@@ -1374,6 +1407,7 @@ in
             fan_mode = {
               name = "Prędkość nawiewu";
               description = "Opcjonalna prędkość wentylatora: auto, low, medium low, medium, medium high, high.";
+              default = "";
               selector.text = { };
             };
             delay_minutes = {
@@ -1389,17 +1423,108 @@ in
           };
           sequence = [
             {
+              variables = {
+                room_map = {
+                  salon = "salon";
+                  salonie = "salon";
+                  salonu = "salon";
+                  "w salonie" = "salon";
+                  sypialnia = "sypialnia";
+                  sypialni = "sypialnia";
+                  "sypialnię" = "sypialnia";
+                  sypialnie = "sypialnia";
+                  "w sypialni" = "sypialnia";
+                  "pokój kota" = "sypialnia";
+                  "pokoju kota" = "sypialnia";
+                  "pokoj kota" = "sypialnia";
+                };
+                raw_room = "{{ room | default('') | string | trim | lower }}";
+                raw_mode = "{{ mode | default('') | string | trim | lower }}";
+                temp_num = "{{ temperature | default(0) | float(0) }}";
+                delay_num = "{{ delay_minutes | default(0) | int(0) }}";
+              };
+            }
+            {
+              variables = {
+                mapped_room = "{{ room_map[raw_room] if raw_room in room_map else raw_room }}";
+                resolved_mode = ''
+                  {% if raw_mode in ['off', 'wyłącz', 'wylacz', 'stop'] %}
+                    off
+                  {% elif raw_mode in ['heat', 'grzanie', 'ogrzewanie', 'grzej'] %}
+                    heat
+                  {% elif raw_mode in ['dry', 'osuszanie', 'osusz'] %}
+                    dry
+                  {% elif temp_num >= 16 and temp_num <= 30 %}
+                    cool
+                  {% elif raw_mode in ['cool', 'chłodzenie', 'chlodzenie', 'chłódź', 'chlodz'] %}
+                    cool
+                  {% elif raw_mode in ['auto', 'automatyczny', 'automatyczne'] %}
+                    auto
+                  {% else %}
+                    fan_only
+                  {% endif %}
+                '';
+              };
+            }
+            {
+              variables = {
+                clean_mode = "{{ resolved_mode | trim }}";
+                target_climates = ''
+                  {% if mapped_room | length > 0 %}
+                    {{ area_entities(mapped_room) | select("match", "^climate\\.") | list }}
+                  {% else %}
+                    {{ states.climate | map(attribute="entity_id") | list }}
+                  {% endif %}
+                '';
+              };
+            }
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ target_climates | length == 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  variables.result = {
+                    ok = false;
+                    room = "{{ mapped_room }}";
+                    message = "W pokoju {{ mapped_room }} nie ma klimatyzacji. Klimatyzatory są w salonie i w sypialni.";
+                  };
+                }
+                {
+                  stop = "Brak klimatyzacji w wybranym pokoju";
+                  response_variable = "result";
+                }
+              ];
+            }
+            {
               # Non-blocking launch so delayed AC jobs return immediately and allow
-              # other tools (vacuum, Spotify) to run in the same voice command.
+              # other tools (vacuum, Spotify, second AC room) to run in the same turn.
               action = "script.turn_on";
               target.entity_id = "script.steruj_klimatyzacja_wykonaj";
               data.variables = {
-                mode = "{{ mode | default('auto') }}";
-                room = "{{ room | default('') }}";
-                temperature = "{{ temperature | default(0) }}";
+                mode = "{{ clean_mode }}";
+                room = "{{ mapped_room }}";
+                temperature = "{{ temp_num }}";
                 fan_mode = "{{ fan_mode | default('') }}";
-                delay_minutes = "{{ delay_minutes | default(0) | int(0) }}";
+                delay_minutes = "{{ delay_num }}";
               };
+            }
+            {
+              variables.result = {
+                ok = true;
+                mode = "{{ clean_mode }}";
+                room = "{{ mapped_room if (mapped_room | length > 0) else 'wszystkie' }}";
+                targets = "{{ target_climates }}";
+                temperature = "{{ temp_num }}";
+                delay_minutes = "{{ delay_num }}";
+              };
+            }
+            {
+              stop = "";
+              response_variable = "result";
             }
           ];
         };
@@ -1960,30 +2085,74 @@ in
             action = "script.anuluj_zaplanowane_sprzatanie";
           };
         };
+        ClimateSetTempArea = {
+          speech.text = "Włączam klimatyzację {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }} na {{ temperature }} stopni";
+          action = {
+            action = "script.steruj_klimatyzacja";
+            data = {
+              mode = "cool";
+              room = "{{ room }}";
+              temperature = "{{ temperature | int }}";
+              delay_minutes = 0;
+            };
+          };
+        };
+        ClimateSetTemp = {
+          speech.text = "Włączam klimatyzację na {{ temperature }} stopni";
+          action = {
+            action = "script.steruj_klimatyzacja";
+            data = {
+              mode = "cool";
+              temperature = "{{ temperature | int }}";
+              delay_minutes = 0;
+            };
+          };
+        };
+        ClimateTurnOnDefaultArea = {
+          speech.text = "Włączam nawiew {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }}";
+          action = {
+            action = "script.steruj_klimatyzacja";
+            data = {
+              mode = "fan_only";
+              room = "{{ room }}";
+              delay_minutes = 0;
+            };
+          };
+        };
+        ClimateTurnOnDefault = {
+          speech.text = "Włączam nawiew";
+          action = {
+            action = "script.steruj_klimatyzacja";
+            data = {
+              mode = "fan_only";
+              delay_minutes = 0;
+            };
+          };
+        };
         ClimateSetModeArea = {
-          speech.text = "Ustawiam klimatyzację w {{ area }} na {{ mode }}";
+          speech.text = "{% set m = {'fan_only': 'nawiew', 'cool': 'chłodzenie', 'heat': 'grzanie', 'dry': 'osuszanie', 'auto': 'tryb automatyczny'}.get(mode, mode) %}{% set r = {'salon': 'w salonie', 'sypialnia': 'w sypialni'}.get(room, room) %}Włączam {{ m }} {{ r }}";
           action = {
             action = "script.steruj_klimatyzacja";
             data = {
               mode = "{{ mode }}";
-              room = "{{ area }}";
+              room = "{{ room }}";
               delay_minutes = 0;
             };
           };
         };
         ClimateTurnOffArea = {
-          speech.text = "Wyłączam klimatyzację w {{ area }}";
+          speech.text = "Wyłączam klimatyzację {{ 'w salonie' if room == 'salon' else ('w sypialni' if room == 'sypialnia' else room) }}";
           action = {
             action = "script.steruj_klimatyzacja";
             data = {
               mode = "off";
-              room = "{{ area }}";
+              room = "{{ room }}";
               delay_minutes = 0;
             };
           };
         };
         ClimateSetMode = {
-          speech.text = "Ustawiam klimatyzację na {{ mode }}";
+          speech.text = "{% set m = {'fan_only': 'nawiew', 'cool': 'chłodzenie', 'heat': 'grzanie', 'dry': 'osuszanie', 'auto': 'tryb automatyczny'}.get(mode, mode) %}Włączam {{ m }}";
           action = {
             action = "script.steruj_klimatyzacja";
             data = {
@@ -2141,28 +2310,57 @@ in
                 out: "dry"
               - in: "(auto|automatyczny)"
                 out: "auto"
+          climate_room:
+            values:
+              - in: "(salon|salonie|salonu)"
+                out: "salon"
+              - in: "(sypialnia|sypialni|sypialnię|sypialnie|pokój kota|pokoju kota|pokoj kota)"
+                out: "sypialnia"
+          climate_temp:
+            range:
+              type: "number"
+              from: 16
+              to: 30
         intents:
+          ClimateSetTempArea:
+            data:
+              - sentences:
+                  - "(włącz|wlacz|ustaw|uruchom|przełącz|przelacz) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime) (w|na) {climate_room:room} na {climate_temp:temperature} [stopni|stopnie|stopnia|stopień|stopien|°c|c]"
+                  - "(włącz|wlacz|ustaw|uruchom|przełącz|przelacz) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime) na {climate_temp:temperature} [stopni|stopnie|stopnia|stopień|stopien|°c|c] (w|na) {climate_room:room}"
+                  - "(ustaw|zmień|zmien) temperaturę (w|na) {climate_room:room} na {climate_temp:temperature} [stopni|stopnie|stopnia|stopień|stopien|°c|c]"
+          ClimateSetTemp:
+            data:
+              - sentences:
+                  - "(włącz|wlacz|ustaw|uruchom|przełącz|przelacz) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime) na {climate_temp:temperature} [stopni|stopnie|stopnia|stopień|stopien|°c|c]"
           ClimateSetModeArea:
             data:
               - sentences:
-                  - "(włącz|wlacz|ustaw|przełącz|przelacz) [klimatyzację|klimatyzacje|klimatyzacja|klimę|klime] [na] {climate_mode:mode} (w|na) {area}"
-                  - "(włącz|wlacz|ustaw|przełącz|przelacz) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime) (w|na) {area} [na] {climate_mode:mode}"
+                  - "(włącz|wlacz|ustaw|uruchom|przełącz|przelacz) [klimatyzację|klimatyzacje|klimatyzacja|klimę|klime] [na] {climate_mode:mode} (w|na) {climate_room:room}"
+                  - "(włącz|wlacz|ustaw|uruchom|przełącz|przelacz) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime) (w|na) {climate_room:room} [na] {climate_mode:mode}"
+          ClimateTurnOnDefaultArea:
+            data:
+              - sentences:
+                  - "(włącz|wlacz|uruchom) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime) (w|na) {climate_room:room}"
           ClimateTurnOffArea:
             data:
               - sentences:
-                  - "(wyłącz|wylacz|zatrzymaj) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime|nawiew|wietrzenie) (w|na) {area}"
+                  - "(wyłącz|wylacz|zatrzymaj) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime|nawiew|wietrzenie|chłodzenie|grzanie) (w|na) {climate_room:room}"
           ClimateSetMode:
             data:
               - sentences:
-                  - "(włącz|wlacz|ustaw|przełącz|przelacz) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime) [na] {climate_mode:mode}"
+                  - "(włącz|wlacz|ustaw|uruchom|przełącz|przelacz) [klimatyzację|klimatyzacje|klimatyzacja|klimę|klime] [na] {climate_mode:mode}"
+          ClimateTurnOnDefault:
+            data:
+              - sentences:
+                  - "(włącz|wlacz|uruchom) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime)"
           ClimateTurnOff:
             data:
               - sentences:
-                  - "(wyłącz|wylacz|zatrzymaj) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime)"
+                  - "(wyłącz|wylacz|zatrzymaj) (klimatyzację|klimatyzacje|klimatyzacja|klimę|klime|nawiew|wietrzenie|chłodzenie|grzanie)"
           CancelScheduledClimate:
             data:
               - sentences:
-                  - "(anuluj|odwołaj) [zaplanowaną|zaplanowana] (klimatyzację|klimatyzacje|klimę|klime)"
+                  - "(anuluj|odwołaj) [zaplanowaną|zaplanowana] (klimatyzację|klimatyzacje|klimę|klime|nawiew)"
           MediaStopMusic:
             data:
               - sentences:
