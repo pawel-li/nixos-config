@@ -1074,52 +1074,154 @@ in
               };
             }
             {
-              action = "select.select_option";
-              target.entity_id = "select.zgredek_work_mode";
-              data.option = "{{ 'vacuum' if use_vac_only else 'vacuum_and_mop' }}";
+              variables = {
+                started = false;
+                room_names = {
+                  moj_pokoj = "mój pokój";
+                  kuchnia = "kuchnia";
+                  lazienka = "łazienka";
+                  salon = "salon";
+                  przedpokoj = "przedpokój";
+                  sypialnia = "sypialnia";
+                };
+              };
             }
             {
-              delay.seconds = 1;
+              variables.where = ''
+                {% if clean_whole_home %}cały dom{% else %}{% set ns = namespace(n=[]) %}{% for a in target_areas %}{% set ns.n = ns.n + [room_names.get(a, a)] %}{% endfor %}{{ ns.n | join(', ') }}{% endif %}
+              '';
+            }
+            {
+              # Zgredek drops off Ecovacs' cloud for several minutes at a time,
+              # even while it sits in the dock with good Wi-Fi. Home Assistant
+              # then shows it as unavailable and silently skips every action
+              # aimed at it, or the cloud answers errno 500 ("no response").
+              # So wait until it is back, send the job, and check that it set
+              # off: the station washes the mop first (station state
+              # washing_mop, about a minute after the order) and then the vacuum
+              # reports cleaning. Up to three tries, then say so out loud.
+              repeat = {
+                sequence = [
+                  {
+                    "if" = [
+                      {
+                        condition = "template";
+                        value_template = "{{ repeat.index > 1 }}";
+                      }
+                    ];
+                    # Gives deebot-client's once-a-minute check time to mark a
+                    # silent robot unavailable, so the wait below waits for it.
+                    "then" = [ { delay.seconds = 75; } ];
+                  }
+                  {
+                    wait_template = "{{ states('vacuum.zgredek') not in ['unavailable', 'unknown'] }}";
+                    timeout = "00:08:00";
+                    continue_on_timeout = true;
+                  }
+                  {
+                    "if" = [
+                      {
+                        condition = "template";
+                        value_template = "{{ states('vacuum.zgredek') not in ['unavailable', 'unknown'] }}";
+                      }
+                    ];
+                    "then" = [
+                      {
+                        action = "select.select_option";
+                        continue_on_error = true;
+                        target.entity_id = "select.zgredek_work_mode";
+                        data.option = "{{ 'vacuum' if use_vac_only else 'vacuum_and_mop' }}";
+                      }
+                      {
+                        delay.seconds = 1;
+                      }
+                      {
+                        "if" = [
+                          {
+                            condition = "template";
+                            value_template = "{{ clean_whole_home }}";
+                          }
+                        ];
+                        "then" = [
+                          {
+                            action = "vacuum.start";
+                            continue_on_error = true;
+                            target.entity_id = "vacuum.zgredek";
+                          }
+                        ];
+                        "else" = [
+                          {
+                            "if" = [
+                              {
+                                condition = "template";
+                                value_template = "{{ target_segments | length > 0 }}";
+                              }
+                            ];
+                            "then" = [
+                              {
+                                # DEEBOT T80 OMNI rejects HA's vacuum.clean_area (spotArea)
+                                # with code 20011 ("unknown type"); clean_V2 + freeClean works.
+                                action = "vacuum.send_command";
+                                continue_on_error = true;
+                                target.entity_id = "vacuum.zgredek";
+                                data = {
+                                  command = "clean_V2";
+                                  params = {
+                                    act = "start";
+                                    content = {
+                                      type = "freeClean";
+                                      value = "1,{{ target_segments | join(',') }}";
+                                    };
+                                  };
+                                };
+                              }
+                            ];
+                          }
+                        ];
+                      }
+                      {
+                        wait_template = "{{ is_state('vacuum.zgredek', 'cleaning') or is_state('sensor.zgredek_station_state', 'washing_mop') }}";
+                        timeout = "00:02:30";
+                        continue_on_timeout = true;
+                      }
+                      {
+                        variables.started = "{{ is_state('vacuum.zgredek', 'cleaning') or is_state('sensor.zgredek_station_state', 'washing_mop') }}";
+                      }
+                    ];
+                  }
+                ];
+                "until" = [
+                  {
+                    condition = "template";
+                    value_template = "{{ started or repeat.index >= 3 }}";
+                  }
+                ];
+              };
             }
             {
               "if" = [
                 {
                   condition = "template";
-                  value_template = "{{ clean_whole_home }}";
+                  value_template = "{{ not started }}";
                 }
               ];
               "then" = [
                 {
-                  action = "vacuum.start";
-                  target.entity_id = "vacuum.zgredek";
+                  action = "persistent_notification.create";
+                  data = {
+                    notification_id = "zgredek_nie_ruszyl";
+                    title = "Zgredek nie ruszył";
+                    message = "Trzy próby wysłania Zgredka ({{ where | trim }}) nie powiodły się: robot nie odpowiadał chmurze Ecovacs (stan: {{ states('vacuum.zgredek') }}). Sprawdź go w aplikacji Ecovacs.";
+                  };
                 }
-              ];
-              "else" = [
                 {
-                  "if" = [
-                    {
-                      condition = "template";
-                      value_template = "{{ target_segments | length > 0 }}";
-                    }
-                  ];
-                  "then" = [
-                    {
-                      # DEEBOT T80 OMNI rejects HA's vacuum.clean_area (spotArea)
-                      # with code 20011 ("unknown type"); clean_V2 + freeClean works.
-                      action = "vacuum.send_command";
-                      target.entity_id = "vacuum.zgredek";
-                      data = {
-                        command = "clean_V2";
-                        params = {
-                          act = "start";
-                          content = {
-                            type = "freeClean";
-                            value = "1,{{ target_segments | join(',') }}";
-                          };
-                        };
-                      };
-                    }
-                  ];
+                  action = "assist_satellite.announce";
+                  continue_on_error = true;
+                  target.entity_id = "assist_satellite.laptop";
+                  data = {
+                    message = "Zgredek nie odpowiada. Nie udało mi się zacząć sprzątania: {{ where | trim }}.";
+                    preannounce = false;
+                  };
                 }
               ];
             }
@@ -1127,7 +1229,7 @@ in
         };
         sprzataj_dom = {
           alias = "Sprzątaj dom";
-          description = "Wysyła odkurzacz Zgredek do sprzątania wybranych pokoi lub całego domu, opcjonalnie z wykluczeniem pokoi, bez mopowania albo z opóźnieniem w minutach. Domyślnie Zgredek odkurza i mopuje (without_mop=false); ustaw without_mop=true TYLKO jeśli użytkownik wyraźnie powie bez mopowania lub samo odkurzanie. Dostępne pokoje: moj_pokoj (Mój pokój/Biuro), kuchnia, lazienka, salon, przedpokoj, sypialnia (Sypialnia/Pokój kota).";
+          description = "Wysyła odkurzacz Zgredek do sprzątania wybranych pokoi lub całego domu, opcjonalnie z wykluczeniem pokoi, bez mopowania albo z opóźnieniem w minutach (np. 'za 20 minut w kuchni' to rooms=kuchnia, delay_minutes=20). Domyślnie Zgredek odkurza i mopuje (without_mop=false); ustaw without_mop=true TYLKO jeśli użytkownik wyraźnie powie bez mopowania lub samo odkurzanie. Dostępne pokoje: moj_pokoj (Mój pokój/Biuro), kuchnia, lazienka, salon, przedpokoj, sypialnia (Sypialnia/Pokój kota). Wynik ok=true znaczy tylko, że polecenie wysłano lub zaplanowano, a nie że Zgredek już jedzie: powiedz użytkownikowi treść pola message, nie mów 'Zgredek rozpoczął'.";
           mode = "parallel";
           fields = {
             rooms = {
@@ -1279,12 +1381,38 @@ in
               };
             }
             {
+              # Says only what is known now: the order is sent (or scheduled),
+              # not that Zgredek is moving. The run above checks that it set
+              # off and says so out loud on the laptop if it never did.
+              variables = {
+                vacuum_online = "{{ states('vacuum.zgredek') not in ['unavailable', 'unknown'] }}";
+                delay_num = "{{ delay_minutes | default(0) | int(0) }}";
+                what = "{{ 'samo odkurzanie' if (without_mop | default(false) | bool(false)) else 'odkurzanie z mopowaniem' }}";
+                where = ''
+                  {% set disp = {'moj_pokoj': 'mój pokój', 'lazienka': 'łazienka', 'przedpokoj': 'przedpokój'} %}
+                  {% set excl = (exclude_rooms | default("") | string).replace("_", " ") | trim %}
+                  {% if raw_rooms_list | length == 0 or raw_rooms_list | select('in', whole_home_keys) | list | length > 0 %}
+                    cały dom{{ ' oprócz: ' ~ excl if excl | length > 0 else "" }}
+                  {% else %}
+                    {% set ns = namespace(n=[]) %}
+                    {% for k in raw_rooms_list %}{% set ns.n = ns.n + [disp.get(k, k)] %}{% endfor %}
+                    {{ ns.n | join(', ') }}
+                  {% endif %}
+                '';
+              };
+            }
+            {
               variables.result = {
                 ok = true;
                 rooms = "{{ rooms | default('') }}";
                 exclude_rooms = "{{ exclude_rooms | default('') }}";
                 without_mop = "{{ without_mop | default(false) | bool(false) }}";
-                delay_minutes = "{{ delay_minutes | default(0) | int(0) }}";
+                delay_minutes = "{{ delay_num }}";
+                vacuum_online = "{{ vacuum_online }}";
+                started_yet = false;
+                message = ''
+                  {% if delay_num > 0 %}Zaplanowałem {{ what }} ({{ where }}) za {{ delay_num }} min.{% if not vacuum_online %} Zgredek w tej chwili nie odpowiada, ale do tego czasu zwykle wraca.{% endif %}{% elif vacuum_online %}Wysyłam Zgredka: {{ what }} ({{ where }}). Jeśli nie ruszy w ciągu kilku minut, powiem o tym.{% else %}Zgredek teraz nie odpowiada (brak połączenia z chmurą Ecovacs). Będę próbować przez kilkanaście minut i powiem, jeśli się nie uda.{% endif %}
+                '';
               };
             }
             {
@@ -1710,6 +1838,7 @@ in
                 }
                 {
                   action = "music_assistant.play_media";
+                  continue_on_error = true;
                   target.entity_id = "{{ player }}";
                   data = {
                     media_id = "{{ query }}";
@@ -1717,6 +1846,31 @@ in
                     enqueue = "replace";
                     radio_mode = "{{ (media_type | default('playlist')) in ['track', 'artist'] }}";
                   };
+                }
+                {
+                  wait_template = "{{ is_state(player, 'playing') }}";
+                  timeout = "00:00:20";
+                  continue_on_timeout = true;
+                }
+                {
+                  # A delayed start has nobody waiting for an answer, so say it.
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ not is_state(player, 'playing') }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "assist_satellite.announce";
+                      continue_on_error = true;
+                      target.entity_id = "assist_satellite.laptop";
+                      data = {
+                        message = "Nie udało się włączyć muzyki: {{ label | default(query) }}.";
+                        preannounce = false;
+                      };
+                    }
+                  ];
                 }
               ];
               "else" = [
@@ -1739,7 +1893,7 @@ in
         };
         odtworz_spotify = {
           alias = "Odtwórz Spotify";
-          description = "Włącza muzykę, playlistę, wykonawcę lub gatunek na Spotify przez Music Assistant (np. jazz, świąteczna muzyka, rock, chill) teraz lub z opóźnieniem delay_minutes, na wybranym urządzeniu (domyślnie laptop; obsługuje też mac, telewizor/tv, iphone). Użyj tego skryptu ZAWSZE, gdy użytkownik prosi o włączenie muzyki lub playlisty — nawet jeśli nie wymieni słowa 'Spotify'.";
+          description = "Włącza muzykę, playlistę, wykonawcę lub gatunek na Spotify przez Music Assistant (np. jazz, świąteczna muzyka, rock, chill) teraz lub z opóźnieniem delay_minutes, na wybranym urządzeniu (domyślnie laptop; obsługuje też mac, telewizor/tv, iphone). Użyj tego skryptu ZAWSZE, gdy użytkownik prosi o włączenie muzyki lub playlisty — nawet jeśli nie wymieni słowa 'Spotify'. Do query podaj samą muzykę (np. 'jazz'), bez słów 'włącz', 'na Spotify', 'teraz'. Powiedz użytkownikowi treść pola message z wyniku.";
           mode = "parallel";
           max = 5;
           fields = {
@@ -1849,6 +2003,72 @@ in
               };
             }
             {
+              variables = {
+                found = { };
+                pick = { };
+                playing = false;
+              };
+            }
+            {
+              # Look the music up first and play what was found, by its URI:
+              # Music Assistant's lookup by name only fails ("Could not resolve
+              # ['jazz'] to playable media item") and gives no reason. An empty
+              # search almost always means its Spotify provider is signed out.
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ selected_ma | length > 0 }}";
+                }
+              ];
+              "then" = [
+                {
+                  action = "music_assistant.search";
+                  continue_on_error = true;
+                  data = {
+                    config_entry_id = "{{ config_entry_id(selected_ma[0]) }}";
+                    name = "{{ clean_query }}";
+                    media_type = "{{ ([clean_type] + ['playlist', 'artist', 'track']) | unique | list }}";
+                    limit = 5;
+                  };
+                  response_variable = "found";
+                }
+                {
+                  variables.pick = ''
+                    {% set keys = {'playlist': 'playlists', 'track': 'tracks', 'artist': 'artists', 'album': 'albums', 'radio': 'radio', 'podcast': 'podcasts', 'audiobook': 'audiobooks'} %}
+                    {% set ns = namespace(item={}) %}
+                    {% for t in ([clean_type] + ['playlist', 'artist', 'track']) | unique %}
+                      {% set items = (found or {}).get(keys.get(t, t), []) | selectattr('uri', 'defined') | list %}
+                      {% if not ns.item and items | length > 0 %}
+                        {% set ns.item = {'uri': items[0].uri, 'type': t, 'name': items[0].name} %}
+                      {% endif %}
+                    {% endfor %}
+                    {{ ns.item | tojson }}
+                  '';
+                }
+              ];
+            }
+            {
+              "if" = [
+                {
+                  condition = "template";
+                  value_template = "{{ selected_ma | length > 0 and not pick }}";
+                }
+              ];
+              "then" = [
+                {
+                  variables.result = {
+                    ok = false;
+                    query = "{{ clean_query }}";
+                    message = "Nie mogę znaleźć „{{ clean_query }}” na Spotify. Music Assistant najpewniej stracił połączenie ze Spotify: trzeba je ponownie połączyć w ustawieniach Music Assistant, w dostawcach muzyki.";
+                  };
+                }
+                {
+                  stop = "Nie znaleziono muzyki";
+                  response_variable = "result";
+                }
+              ];
+            }
+            {
               "if" = [
                 {
                   condition = "template";
@@ -1870,8 +2090,9 @@ in
                       data.variables = {
                         use_ma = true;
                         player = "{{ selected_ma[0] }}";
-                        query = "{{ clean_query }}";
-                        media_type = "{{ clean_type }}";
+                        query = "{{ pick.uri }}";
+                        media_type = "{{ pick.type }}";
+                        label = "{{ pick.name }}";
                         delay_minutes = "{{ delay_num }}";
                       };
                     }
@@ -1897,24 +2118,36 @@ in
                     }
                     {
                       action = "music_assistant.play_media";
+                      continue_on_error = true;
                       target.entity_id = "{{ selected_ma[0] }}";
                       data = {
-                        media_id = "{{ clean_query }}";
-                        media_type = "{{ clean_type }}";
+                        media_id = "{{ pick.uri }}";
+                        media_type = "{{ pick.type }}";
                         enqueue = "replace";
-                        radio_mode = "{{ clean_type in ['track', 'artist'] }}";
+                        radio_mode = "{{ pick.type in ['track', 'artist'] }}";
                       };
+                    }
+                    {
+                      wait_template = "{{ is_state(selected_ma[0], 'playing') }}";
+                      timeout = "00:00:15";
+                      continue_on_timeout = true;
+                    }
+                    {
+                      variables.playing = "{{ is_state(selected_ma[0], 'playing') }}";
                     }
                   ];
                 }
                 {
                   variables.result = {
-                    ok = true;
+                    ok = "{{ delay_num > 0 or playing }}";
                     player = "{{ selected_ma[0] }}";
                     device = "{{ wanted_device | trim }}";
                     query = "{{ clean_query }}";
-                    media_type = "{{ clean_type }}";
+                    found = "{{ pick.name }}";
+                    uri = "{{ pick.uri }}";
+                    media_type = "{{ pick.type }}";
                     delay_minutes = "{{ delay_num }}";
+                    message = "{% if delay_num > 0 %}Za {{ delay_num }} min włączę {{ pick.name }}.{% elif playing %}Gra {{ pick.name }}.{% else %}Znalazłem {{ pick.name }}, ale Music Assistant nie zaczął grać. Sprawdź połączenie ze Spotify w Music Assistant.{% endif %}";
                   };
                 }
                 {
@@ -2301,74 +2534,122 @@ in
       # default, vac-only ONLY when "bez mopowania" / "tylko odkurz" is said.
       intent_script = {
         CleanRoomVacMop = {
-          speech.text = "Zaczynam odkurzanie i mopowanie: {{ area }}";
-          action = {
-            action = "script.sprzataj_dom";
-            data = {
-              rooms = "{{ area }}";
-              without_mop = false;
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (sent, scheduled or Zgredek offline).
+          speech.text = "{{ action_response.message | default('Wysyłam Zgredka.') }}";
+          action = [
+            {
+              action = "script.sprzataj_dom";
+              data = {
+                rooms = "{{ area }}";
+                without_mop = false;
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         CleanRoomVacOnly = {
-          speech.text = "Zaczynam samo odkurzanie bez mopowania: {{ area }}";
-          action = {
-            action = "script.sprzataj_dom";
-            data = {
-              rooms = "{{ area }}";
-              without_mop = true;
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (sent, scheduled or Zgredek offline).
+          speech.text = "{{ action_response.message | default('Wysyłam Zgredka.') }}";
+          action = [
+            {
+              action = "script.sprzataj_dom";
+              data = {
+                rooms = "{{ area }}";
+                without_mop = true;
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         CleanAllVacMop = {
-          speech.text = "Zaczynam odkurzanie i mopowanie całego domu";
-          action = {
-            action = "script.sprzataj_dom";
-            data = {
-              rooms = "";
-              exclude_rooms = "";
-              without_mop = false;
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (sent, scheduled or Zgredek offline).
+          speech.text = "{{ action_response.message | default('Wysyłam Zgredka.') }}";
+          action = [
+            {
+              action = "script.sprzataj_dom";
+              data = {
+                rooms = "";
+                exclude_rooms = "";
+                without_mop = false;
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         CleanAllVacOnly = {
-          speech.text = "Zaczynam samo odkurzanie całego domu bez mopowania";
-          action = {
-            action = "script.sprzataj_dom";
-            data = {
-              rooms = "";
-              exclude_rooms = "";
-              without_mop = true;
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (sent, scheduled or Zgredek offline).
+          speech.text = "{{ action_response.message | default('Wysyłam Zgredka.') }}";
+          action = [
+            {
+              action = "script.sprzataj_dom";
+              data = {
+                rooms = "";
+                exclude_rooms = "";
+                without_mop = true;
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         CleanAllExceptVacMop = {
-          speech.text = "Zaczynam odkurzanie i mopowanie całego domu bez: {{ area }}";
-          action = {
-            action = "script.sprzataj_dom";
-            data = {
-              rooms = "";
-              exclude_rooms = "{{ area }}";
-              without_mop = false;
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (sent, scheduled or Zgredek offline).
+          speech.text = "{{ action_response.message | default('Wysyłam Zgredka.') }}";
+          action = [
+            {
+              action = "script.sprzataj_dom";
+              data = {
+                rooms = "";
+                exclude_rooms = "{{ area }}";
+                without_mop = false;
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         CleanAllExceptVacOnly = {
-          speech.text = "Zaczynam samo odkurzanie całego domu bez mopowania, bez: {{ area }}";
-          action = {
-            action = "script.sprzataj_dom";
-            data = {
-              rooms = "";
-              exclude_rooms = "{{ area }}";
-              without_mop = true;
-              delay_minutes = 0;
-            };
-          };
+          # Says what the script found out (sent, scheduled or Zgredek offline).
+          speech.text = "{{ action_response.message | default('Wysyłam Zgredka.') }}";
+          action = [
+            {
+              action = "script.sprzataj_dom";
+              data = {
+                rooms = "";
+                exclude_rooms = "{{ area }}";
+                without_mop = true;
+                delay_minutes = 0;
+              };
+              response_variable = "r";
+            }
+            {
+              stop = "";
+              response_variable = "r";
+            }
+          ];
         };
         VacuumResume = {
           speech.text = "Wznawiam odkurzanie";

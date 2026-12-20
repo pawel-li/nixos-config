@@ -369,6 +369,18 @@ back.
   `music_assistant` integration so voice commands can search and play Spotify
   playlists directly via `script.odtworz_spotify` (and pause with **"Zatrzymaj
   muzykę"**).
+- **Zgredek doesn't answer:** the Deebot drops off its Wi-Fi for minutes at a
+  time (its own log shows 100% packet loss to the router with a strong
+  signal), and Home Assistant then shows it as unavailable. Bob says so instead
+  of "Zgredek rozpoczął": the script waits for Zgredek to come back, sends the
+  job up to three times, checks that it set off (mop washing or cleaning), and
+  if it never does, says it out loud on the laptop and leaves a notification in
+  Home Assistant. Fewer drops: give the vacuum its own 2.4 GHz network or turn
+  off Wi-Fi 6 / band steering for 2.4 GHz on the router.
+- **"Nie mogę znaleźć … na Spotify":** Music Assistant's Spotify provider is
+  signed out (its log says `Spotify playback authorization required`). Open
+  <http://music.laptop.local> → Settings → Music providers → Spotify and sign
+  in to Spotify again.
 - **Check logs or tune volume:** `journalctl -fu wyoming-satellite` (or
   `wyoming-bob-wake`, `wyoming-faster-whisper-default`,
   `wyoming-piper-default`). Volume and mute follow PipeWire (`wpctl status` /
