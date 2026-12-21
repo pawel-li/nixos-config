@@ -67,6 +67,107 @@ let
     export RMAPI_CONFIG="$HOME/.config/rmapi/rmfakecloud.conf"
     exec ${pkgs.rmapi}/bin/rmapi "$@"
   '';
+  # A Gree air conditioner that drops off the Wi-Fi is usually back within a
+  # few minutes. Bob hands it this script, which waits up to 15 minutes, then
+  # sends the command and says out loud how it went. There is one copy per
+  # room (`klimatyzacja_ponow_<area>`, mode restart), so a newer command for
+  # that room replaces the one still waiting.
+  acRetryScript = {
+    alias = "Klimatyzacja: ponów, gdy klimatyzator wróci";
+    mode = "restart";
+    sequence = [
+      {
+        wait_template = "{{ has_value(entity) }}";
+        timeout = "00:15:00";
+        continue_on_timeout = true;
+      }
+      {
+        variables = {
+          room_label = "{{ (area_name(entity) or state_attr(entity, 'friendly_name') or entity) | lower }}";
+          temp_num = "{{ temperature | default(0) | float(0) }}";
+          mode_pl = "{{ {'fan_only': 'nawiew', 'cool': 'chłodzenie', 'heat': 'grzanie', 'dry': 'osuszanie', 'auto': 'tryb automatyczny'}.get(hvac, hvac) }}";
+        };
+      }
+      {
+        variables.what = "{{ mode_pl }}{{ ' na ' ~ (temp_num | int) ~ (' stopnie' if ((temp_num | int) % 10 in [2, 3, 4] and (temp_num | int) % 100 not in [12, 13, 14]) else ' stopni') if (temp_num >= 16 and temp_num <= 30 and hvac in ['cool', 'heat', 'auto', 'dry']) else '' }}";
+      }
+      {
+        "if" = [
+          {
+            condition = "template";
+            value_template = "{{ has_value(entity) }}";
+          }
+        ];
+        "then" = [
+          # Gree units need a moment after reconnecting before they take orders.
+          { delay.seconds = 5; }
+          {
+            action = "climate.set_hvac_mode";
+            continue_on_error = true;
+            target.entity_id = "{{ entity }}";
+            data.hvac_mode = "{{ hvac }}";
+          }
+          {
+            "if" = [
+              {
+                condition = "template";
+                value_template = "{{ temp_num >= 16 and temp_num <= 30 and hvac in ['auto', 'cool', 'heat', 'dry'] }}";
+              }
+            ];
+            "then" = [
+              {
+                action = "climate.set_temperature";
+                continue_on_error = true;
+                target.entity_id = "{{ entity }}";
+                data.temperature = "{{ temp_num }}";
+              }
+            ];
+          }
+          {
+            "if" = [
+              {
+                condition = "template";
+                value_template = "{{ (fan | default('')) | length > 0 and hvac != 'off' }}";
+              }
+            ];
+            "then" = [
+              {
+                action = "climate.set_fan_mode";
+                continue_on_error = true;
+                target.entity_id = "{{ entity }}";
+                data.fan_mode = "{{ fan }}";
+              }
+            ];
+          }
+          {
+            wait_template = "{{ is_state(entity, hvac) }}";
+            timeout = "00:00:20";
+            continue_on_timeout = true;
+          }
+          {
+            action = "assist_satellite.announce";
+            continue_on_error = true;
+            target.entity_id = "assist_satellite.laptop";
+            data = {
+              preannounce = false;
+              message = "{% if is_state(entity, hvac) %}Klimatyzator ({{ room_label }}) wrócił do sieci, {{ 'wyłączyłem go' if hvac == 'off' else 'włączyłem ' ~ what }}.{% else %}Klimatyzator ({{ room_label }}) wrócił do sieci, ale nie przyjął polecenia.{% endif %}";
+            };
+          }
+        ];
+        "else" = [
+          {
+            action = "assist_satellite.announce";
+            continue_on_error = true;
+            target.entity_id = "assist_satellite.laptop";
+            data = {
+              preannounce = false;
+              message = "Klimatyzator ({{ room_label }}) przez kwadrans nie wrócił do Wi-Fi, więc nie udało się go przełączyć.";
+            };
+          }
+        ];
+      }
+    ];
+  };
 in
 {
   imports = [
@@ -888,7 +989,7 @@ in
   # The Ecovacs Deebot vacuum (Zgredek) cleans single rooms, the whole home, or
   # the whole home with exclusions — vacuum+mop by default, vacuum-only when
   # "bez mopowania" is requested. Polish voice commands are handled by Google
-  # Gemini (`gemini-3.1-flash-lite`) calling the scripts below in parallel (with
+  # Gemini (`gemini-3.5-flash-lite`, set in the UI) calling the scripts below in parallel (with
   # local Ollama available as a fallback).
   services.home-assistant = {
     enable = true;
@@ -1600,6 +1701,26 @@ in
               ];
               "then" = [
                 {
+                  # This command wins over an older one still waiting for the
+                  # unit to come back.
+                  variables.waiting = "{{ online | map('area_id') | reject('none') | map('regex_replace', '^', 'script.klimatyzacja_ponow_') | select('is_state', 'on') | list }}";
+                }
+                {
+                  "if" = [
+                    {
+                      condition = "template";
+                      value_template = "{{ waiting | length > 0 }}";
+                    }
+                  ];
+                  "then" = [
+                    {
+                      action = "script.turn_off";
+                      continue_on_error = true;
+                      target.entity_id = "{{ waiting }}";
+                    }
+                  ];
+                }
+                {
                   action = "climate.set_hvac_mode";
                   target.entity_id = "{{ online }}";
                   data.hvac_mode = "{{ clean_hvac }}";
@@ -1637,22 +1758,31 @@ in
               ];
             }
             {
-              # A delayed change has nobody waiting for an answer, so say
-              # which unit didn't answer (Bob already said it for "now").
+              # A unit that dropped off the Wi-Fi gets the command when it
+              # comes back (see acRetryScript), which then says how it went.
               "if" = [
                 {
                   condition = "template";
-                  value_template = "{{ (delay_minutes | default(0) | int(0)) > 0 and offline | length > 0 }}";
+                  value_template = "{{ offline | length > 0 }}";
                 }
               ];
               "then" = [
                 {
-                  action = "assist_satellite.announce";
-                  continue_on_error = true;
-                  target.entity_id = "assist_satellite.laptop";
-                  data = {
-                    message = "Klimatyzator ({% for e in offline %}{{ (area_name(e) or state_attr(e, 'friendly_name') or e) | lower }}{{ ' i ' if not loop.last }}{% endfor %}) nie odpowiada, nie udało się go przełączyć.";
-                    preannounce = false;
+                  repeat = {
+                    for_each = "{{ offline }}";
+                    sequence = [
+                      {
+                        action = "script.turn_on";
+                        continue_on_error = true;
+                        target.entity_id = "script.klimatyzacja_ponow_{{ area_id(repeat.item) or 'brak' }}";
+                        data.variables = {
+                          entity = "{{ repeat.item }}";
+                          hvac = "{{ clean_hvac }}";
+                          temperature = "{{ temp_num }}";
+                          fan = "{{ mapped_fan }}";
+                        };
+                      }
+                    ];
                   };
                 }
               ];
@@ -1661,7 +1791,7 @@ in
         };
         steruj_klimatyzacja = {
           alias = "Steruj klimatyzacją";
-          description = "Steruje klimatyzacją Gree w konkretnym pokoju (room='salon' lub room='sypialnia') albo we wszystkich pokojach (room=''). ZASADY: (1) Samo 'włącz klimatyzację' bez temperatury = TYLKO NAWIEW (mode='fan_only'). (2) Jeśli użytkownik poda temperaturę (np. na 22 stopnie) = PRAWDZIWA KLIMATYZACJA/CHŁODZENIE (mode='cool', temperature=22; albo mode='heat' jeśli wyraźnie prosi o grzanie). (3) 'wyłącz' = mode='off'. Obsługuje opóźnienie delay_minutes. Zawsze używaj tego skryptu zamiast HassTurnOn/HassTurnOff na klimatyzacji. Powiedz użytkownikowi treść pola message z wyniku (mówi też, który klimatyzator nie odpowiada).";
+          description = "Steruje klimatyzacją Gree w konkretnym pokoju (room='salon' lub room='sypialnia') albo we wszystkich pokojach (room=''). ZASADY: (1) Samo 'włącz klimatyzację' bez temperatury = TYLKO NAWIEW (mode='fan_only'). (2) Jeśli użytkownik poda temperaturę (np. na 22 stopnie) = PRAWDZIWA KLIMATYZACJA/CHŁODZENIE (mode='cool', temperature=22; albo mode='heat' jeśli wyraźnie prosi o grzanie). (3) 'wyłącz' = mode='off'. Obsługuje opóźnienie delay_minutes. Zawsze używaj tego skryptu zamiast HassTurnOn/HassTurnOff na klimatyzacji. Klimatyzator, który wypadł z Wi-Fi, dostanie polecenie, gdy wróci (do 15 minut). Powiedz użytkownikowi treść pola message z wyniku.";
           mode = "parallel";
           max = 10;
           fields = {
@@ -1814,7 +1944,7 @@ in
             }
             {
               variables.result = {
-                ok = "{{ delay_num > 0 or online | length > 0 }}";
+                ok = "{{ delay_num > 0 or online | length > 0 or offline | length > 0 }}";
                 mode = "{{ clean_mode }}";
                 room = "{{ mapped_room if (mapped_room | length > 0) else 'wszystkie' }}";
                 targets = "{{ online }}";
@@ -1822,7 +1952,7 @@ in
                 temperature = "{{ temp_num }}";
                 delay_minutes = "{{ delay_num }}";
                 message = ''
-                  {% if delay_num > 0 %}Zaplanowałem {{ what }} ({{ online_rooms if online_rooms else offline_rooms }}) za {{ delay_num }} min.{% if offline %} Uwaga: klimatyzator ({{ offline_rooms }}) teraz nie odpowiada.{% endif %}{% elif online %}{{ 'Wyłączam klimatyzację' if clean_mode == 'off' else 'Włączam ' ~ what }}: {{ online_rooms }}.{% if offline %} Klimatyzator ({{ offline_rooms }}) nie odpowiada, bo jest odłączony od Wi-Fi.{% endif %}{% else %}Klimatyzator ({{ offline_rooms }}) nie odpowiada, bo jest odłączony od Wi-Fi. Nic nie zmieniłem.{% endif %}
+                  {% if delay_num > 0 %}Zaplanowałem {{ what }} ({{ online_rooms if online_rooms else offline_rooms }}) za {{ delay_num }} min.{% if offline %} Uwaga: klimatyzator ({{ offline_rooms }}) teraz nie odpowiada.{% endif %}{% elif online %}{{ 'Wyłączam klimatyzację' if clean_mode == 'off' else 'Włączam ' ~ what }}: {{ online_rooms }}.{% if offline %} Klimatyzator ({{ offline_rooms }}) wypadł z Wi-Fi, przełączę go, gdy wróci.{% endif %}{% else %}Klimatyzator ({{ offline_rooms }}) wypadł teraz z Wi-Fi. Przełączę go, gdy tylko wróci, czekam do kwadransa, i dam znać.{% endif %}
                 '';
               };
             }
@@ -1838,10 +1968,17 @@ in
           sequence = [
             {
               action = "script.turn_off";
-              target.entity_id = "script.steruj_klimatyzacja_wykonaj";
+              target.entity_id = [
+                "script.steruj_klimatyzacja_wykonaj"
+                "script.klimatyzacja_ponow_salon"
+                "script.klimatyzacja_ponow_sypialnia"
+              ];
             }
           ];
         };
+        # One waiting retry per room; see acRetryScript at the top.
+        klimatyzacja_ponow_salon = acRetryScript;
+        klimatyzacja_ponow_sypialnia = acRetryScript;
         odtworz_spotify_wykonaj = {
           alias = "Odtwórz Spotify (wykonanie)";
           mode = "parallel";

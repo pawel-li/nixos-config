@@ -395,8 +395,14 @@ back.
   `media_player.mac_mini_mac` in Home Assistant). If the Mac asks for an
   AirPlay password, enter the same password in that player's settings.
 - **AC in one room doesn't react:** a Gree unit that drops off the Wi-Fi shows
-  as unavailable; Bob then names the room that didn't answer instead of saying
-  it's on. A DHCP reservation and a steady 2.4 GHz network on the router help.
+  as unavailable. Bob says so, waits up to 15 minutes for it to come back,
+  then sends the command and says how it went (a newer command for that room
+  replaces the waiting one; "anuluj klimatyzację" drops it). A DHCP
+  reservation and a steady 2.4 GHz network on the router help.
+- **"Bob" answers with a Google error (503, high demand):** Google's Gemini
+  model is overloaded. Pick another one under Settings → Devices & services →
+  Google Generative AI → Google AI Conversation (untick *recommended*); Bob
+  uses `gemini-3.5-flash-lite`.
 - **Check logs or tune volume:** `journalctl -fu wyoming-satellite` (or
   `wyoming-bob-wake`, `wyoming-faster-whisper-default`,
   `wyoming-piper-default`). Volume and mute follow PipeWire (`wpctl status` /
